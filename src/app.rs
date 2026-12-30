@@ -4,6 +4,7 @@ use crate::{
     audio::{self, Finish},
     browser,
     deck::{key_title, new_page, plan, usual_output, Deck, Page, Picture, Plan, Play, Put, Spot, NOT_RUNNING},
+    encode::Format,
     goxlr::{self, Goxlr},
     library::{self, Config, Sound},
     pads::{self, Hit, Pads, Trigger},
@@ -99,6 +100,7 @@ struct Edit {
     press: u8,
     thumbnail: bool,
     finish: Finish,
+    format: Format,
     trigger: Option<Trigger>,
 }
 
@@ -361,6 +363,10 @@ impl App {
                 }
                 Ok(Value::Null)
             }
+            "report" => {
+                win::open(update::report(env!("CARGO_PKG_REPOSITORY"), if self.lite() { "Lite" } else { "Full" }));
+                Ok(Value::Null)
+            }
             "contact" => {
                 if let Some(page) = contact() {
                     win::open(page);
@@ -398,7 +404,7 @@ impl App {
         match kind {
             "waveform" => ready(&self.waveform),
             "preview" => ready(&self.preview),
-            "wav" => fs::read(self.sound(id).ok()?.file).ok(),
+            "made" => fs::read(self.sound(id).ok()?.file).ok(),
             _ => fs::read(self.sound(id).ok()?.extra(kind)).ok(),
         }
     }
@@ -611,9 +617,9 @@ impl App {
         if video.seconds > LONGEST {
             return Err("This video is longer than 3 hours. Choose a shorter one.".into());
         }
-        let (folder, volume, press, thumbnail, normalize) = {
+        let (folder, volume, press, thumbnail, normalize, format) = {
             let c = lock(&self.config);
-            (c.folder.clone(), c.volume, c.press, c.thumbnail, c.normalize)
+            (c.folder.clone(), c.volume, c.press, c.thumbnail, c.normalize, c.format)
         };
         let extras = library::extras(&folder);
         fs::create_dir_all(&extras).map_err(|e| format!("The sounds folder can't be used: {e}"))?;
@@ -645,7 +651,7 @@ impl App {
             let end = if trim && measured.seconds > WHOLE { (start + 30.0).min(measured.seconds) } else { measured.seconds };
             // Names are taken one at a time, or two downloads could pick the same one.
             self.with_sounds(|all| {
-                let file = library::free_file(&folder, &name);
+                let file = library::free_file(&folder, &name, format);
                 let gain = audio::make(&original, &file, start, end, Finish { normalize, ..Default::default() })?;
                 let sound = Sound {
                     id: id.clone(),
@@ -701,7 +707,14 @@ impl App {
         (s.volume, s.press) = (e.volume.min(100), e.press.min(3));
         (s.normalize, s.fry, s.nuke) = (e.finish.normalize, e.finish.fry, e.finish.nuke);
         (s.low, s.pops) = (e.finish.low, e.finish.pops);
-        if (s.start, s.end, s.finish()) != (old.start, old.end, old.finish()) || !s.file.is_file() {
+        let converted = e.format != Format::of(&old.file);
+        if converted {
+            self.player.stop(&s.id);
+            let _names = lock(&self.sounds); // nothing else picks a name meanwhile
+            let name = old.file.file_stem().unwrap_or_default().to_string_lossy();
+            s.file = library::free_file(old.file.parent().unwrap_or(&self.settings), &name, e.format);
+            s.gain = audio::make(&s.extra("m4a"), &s.file, s.start, s.end, s.finish())?;
+        } else if (s.start, s.end, s.finish()) != (old.start, old.end, old.finish()) || !s.file.is_file() {
             self.player.stop(&s.id);
             s.gain = audio::make(&s.extra("m4a"), &s.file, s.start, s.end, s.finish())?;
         }
@@ -710,7 +723,7 @@ impl App {
         // In Lite the files are what it is all about, so they get the new name too. A key would lose its file.
         if lite && s.name != old.name && s.key.is_none() {
             let _names = lock(&self.sounds); // nothing else picks a name meanwhile
-            let file = library::free_file(s.file.parent().unwrap_or(&self.settings), &s.name);
+            let file = library::free_file(s.file.parent().unwrap_or(&self.settings), &s.name, e.format);
             if fs::rename(&s.file, &file).is_ok() {
                 s.file = file;
             }
@@ -721,9 +734,19 @@ impl App {
             match self.change_key(&key, &s, old.thumbnail) {
                 Ok(now) => s.key = now,
                 // The box says what the key looks like, so it can be tried again.
-                Err(e) => (problem, s.thumbnail) = (Some(e), old.thumbnail),
+                Err(e) => {
+                    (problem, s.thumbnail) = (Some(e), old.thumbnail);
+                    // The key still plays the old file, so the sound stays that file, with the changes in it.
+                    if converted && audio::make(&s.extra("m4a"), &old.file, s.start, s.end, s.finish()).is_ok() {
+                        let _ = fs::remove_file(std::mem::replace(&mut s.file, old.file.clone()));
+                    }
+                }
             }
             self.replace(&s)?;
+        }
+        // A soundboard, or a key that Lite leaves alone, may still play the file in the old format.
+        if converted && s.file != old.file && s.given.is_none() && !(lite && s.key.is_some()) {
+            let _ = fs::remove_file(&old.file);
         }
         let differs = match (&old.trigger, &e.trigger) {
             (Some(a), Some(b)) => !a.same(b),

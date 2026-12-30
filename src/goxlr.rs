@@ -5,6 +5,7 @@
 use crate::{
     audio,
     deck::{plan, Key, Page, Plan, Play, Put, Spot},
+    encode::Format,
     library,
 };
 use serde_json::{json, Value};
@@ -125,7 +126,7 @@ impl Goxlr {
         let folder = samples(status)?.join(FOLDER);
         fs::create_dir_all(&folder).map_err(|e| format!("The GoXLR's samples folder can't be used: {e}"))?;
         // A button has no volume of its own, so it goes into the copy.
-        let file = library::free_file(&folder, &play.file.file_stem().unwrap_or_default().to_string_lossy());
+        let file = library::free_file(&folder, &play.file.file_stem().unwrap_or_default().to_string_lossy(), Format::Wav);
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let key = key_id(serial, bank, button, &name);
         let how = match play.press {

@@ -32,7 +32,7 @@ impl Player {
         if was_playing && press != 2 {
             return Ok(());
         }
-        let wav = audio::read_wav(file, volume)?;
+        let wav = audio::read(file, volume)?;
         let device = find(output);
         let stop = Arc::new(AtomicBool::new(false));
         self.lock().entry(id.to_owned()).or_default().push(stop.clone());

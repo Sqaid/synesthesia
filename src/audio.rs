@@ -1,7 +1,10 @@
-//! Turns a downloaded M4A into a trimmed WAV, which every device can play.
+//! Turns a downloaded M4A into a trimmed sound file, which every device can play.
 //! Everything is streamed, so a long video doesn't fill the memory.
 
-use crate::effects;
+use crate::{
+    effects,
+    encode::{Encoder, Format},
+};
 use serde::Deserialize;
 use std::{
     fs::File,
@@ -41,7 +44,7 @@ fn decode(file: &Path, mut sink: impl FnMut(&[f32], u32, usize) -> Result<bool, 
     let source = File::open(file).map_err(|_| "The original sound is missing. Add the link again.")?;
     let stream = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension("m4a");
+    hint.with_extension(Format::of(file).extension());
     let mut format = symphonia::default::get_probe()
         .format(&hint, stream, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
         .map_err(|_| BAD)?
@@ -240,7 +243,16 @@ impl Finish {
 pub fn make(from: &Path, to: &Path, start: f64, end: f64, finish: Finish) -> Result<f64, String> {
     if finish.effects() {
         let (data, _) = with_effects(from, start, end, finish)?;
-        replace(to, |partial| std::fs::write(partial, data).map_err(|e| format!("The sound can't be saved: {e}")))?;
+        let format = Format::of(to);
+        replace(to, |partial| {
+            if format == Format::Wav {
+                return std::fs::write(partial, data).map_err(|e| format!("The sound can't be saved: {e}"));
+            }
+            let wav = parse(&data, 100).ok_or("The effects went wrong.")?;
+            let mut out = Encoder::new(partial, format, wav.rate, wav.channels as usize)?;
+            wav.samples.chunks(wav.rate as usize).try_for_each(|x| out.add(x))?;
+            out.finish()
+        })?;
         return Ok(1.0);
     }
     let gain = if finish.normalize { even_out(from, start, end)? } else { 1.0 };
@@ -466,14 +478,14 @@ fn heard(blocks: &[f64]) -> Option<(usize, usize)> {
     Some((ends.clone().find(sound)?, ends.rev().find(sound)? + 1))
 }
 
-/// Writes the part from `start` to `end` (seconds) as 16-bit WAV, `gain` times as loud.
-/// The file only gets its name once it is complete.
+/// Writes the part from `start` to `end` (seconds), `gain` times as loud. The name of the file
+/// says which format it gets, and it only gets that name once it is complete.
 pub fn cut(from: &Path, to: &Path, start: f64, end: f64, gain: f64) -> Result<f64, String> {
-    replace(to, |partial| write_cut(from, partial, start, end, gain))
+    replace(to, |partial| write_cut(from, partial, Format::of(to), start, end, gain))
 }
 
 fn replace<T>(to: &Path, write: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
-    let partial = to.with_extension("part");
+    let partial = to.with_extension(format!("{}.part", Format::of(to).extension()));
     let result = write(&partial).and_then(|done| {
         std::fs::rename(&partial, to).map_err(|_| "The sound is in use. Stop it and try again.".to_owned())?;
         Ok(done)
@@ -505,55 +517,116 @@ fn span(from: &Path, start: f64, end: f64, mut sink: impl FnMut(&[f32], u32, u64
     })
 }
 
-fn write_cut(from: &Path, to: &Path, start: f64, end: f64, gain: f64) -> Result<f64, String> {
-    let full = |e: std::io::Error| format!("The sound can't be saved: {e}");
-    let mut out = BufWriter::new(File::create(to).map_err(full)?);
-    out.write_all(&[0; 44]).map_err(full)?;
-    let (mut written, mut rate, mut channels) = (0u64, 44_100, 2);
-    span(from, start, end, |frame, r, near| {
-        (rate, channels) = (r, frame.len());
-        let fade = (FADE * r as f64) as u64;
-        let gain = if near < fade { gain as f32 * near as f32 / fade as f32 } else { gain as f32 };
-        for x in frame {
-            let v = (x * gain * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
-            out.write_all(&v.to_le_bytes()).map_err(full)?;
-        }
-        written += 1;
-        Ok(())
-    })?;
-    if written == 0 {
-        return Err("That part of the video has no sound.".into());
-    }
-    let block = channels as u32 * 2;
-    let bytes = u32::try_from(written * block as u64).ok().filter(|b| *b < u32::MAX - 36).ok_or("That part is too long for one sound.")?;
-    out.seek(SeekFrom::Start(0)).map_err(full)?;
-    out.write_all(&header(rate, channels as u16, bytes)).map_err(full)?;
-    out.flush().map_err(full)?;
-    Ok(written as f64 / rate as f64)
+/// A sound that is being written: a WAV by us, and anything else by Windows.
+enum Out {
+    Wav { file: BufWriter<File>, frames: u64, rate: u32, channels: usize },
+    Other(Encoder),
 }
 
-/// One of our own WAVs, read back into memory.
+fn full(e: std::io::Error) -> String {
+    format!("The sound can't be saved: {e}")
+}
+
+impl Out {
+    fn new(to: &Path, format: Format, rate: u32, channels: usize) -> Result<Self, String> {
+        if format != Format::Wav {
+            return Encoder::new(to, format, rate, channels).map(Self::Other);
+        }
+        let mut file = BufWriter::new(File::create(to).map_err(full)?);
+        file.write_all(&[0; 44]).map_err(full)?;
+        Ok(Self::Wav { file, frames: 0, rate, channels })
+    }
+
+    fn add(&mut self, frame: &[i16]) -> Result<(), String> {
+        match self {
+            Self::Wav { file, frames, .. } => {
+                *frames += 1;
+                frame.iter().try_for_each(|x| file.write_all(&x.to_le_bytes())).map_err(full)
+            }
+            Self::Other(out) => out.add(frame),
+        }
+    }
+
+    fn finish(self) -> Result<(), String> {
+        match self {
+            Self::Wav { mut file, frames, rate, channels } => {
+                let bytes = u32::try_from(frames * channels as u64 * 2).ok().filter(|b| *b < u32::MAX - 36).ok_or("That part is too long for one sound.")?;
+                file.seek(SeekFrom::Start(0)).map_err(full)?;
+                file.write_all(&header(rate, channels as u16, bytes)).map_err(full)?;
+                file.flush().map_err(full)
+            }
+            Self::Other(out) => out.finish(),
+        }
+    }
+}
+
+fn write_cut(from: &Path, to: &Path, format: Format, start: f64, end: f64, gain: f64) -> Result<f64, String> {
+    let mut out: Option<Out> = None;
+    let (mut written, mut rate, mut samples) = (0u64, 44_100, Vec::new());
+    span(from, start, end, |frame, r, near| {
+        rate = r;
+        let fade = (FADE * r as f64) as u64;
+        let gain = if near < fade { gain as f32 * near as f32 / fade as f32 } else { gain as f32 };
+        samples.clear();
+        samples.extend(frame.iter().map(|x| (x * gain * 32767.0).round().clamp(-32768.0, 32767.0) as i16));
+        if out.is_none() {
+            out = Some(Out::new(to, format, r, frame.len())?);
+        }
+        written += 1;
+        out.as_mut().map_or(Ok(()), |out| out.add(&samples))
+    })?;
+    out.ok_or("That part of the video has no sound.")?.finish()?;
+    Ok(written as f64 / rate as f64)
+}
+/// One of our own sounds, read back into memory.
 pub struct Wav {
     pub rate: u32,
     pub channels: u16,
     pub samples: Vec<i16>,
 }
 
-/// Reads a WAV that `cut` has written, with its volume changed (0 to 100).
-pub fn read_wav(file: &Path, volume: u8) -> Result<Wav, String> {
-    let data = std::fs::read(file).map_err(|_| "The sound's file is missing. Open the sound and save it to make it again.")?;
+/// Reads a sound that `cut` or `make` has written, with its volume changed (0 to 100).
+pub fn read(file: &Path, volume: u8) -> Result<Wav, String> {
+    const AGAIN: &str = "Open the sound and save it to make it again.";
+    let damaged = || format!("The sound's file is damaged. {AGAIN}");
+    let data = std::fs::read(file).map_err(|_| format!("The sound's file is missing. {AGAIN}"))?;
+    if Format::of(file) == Format::Wav {
+        return parse(&data, volume).ok_or_else(damaged);
+    }
+    let gain = volume.min(100) as f32 / 100.0;
+    let mut wav = Wav { rate: 0, channels: 0, samples: Vec::new() };
+    decode(file, |s, rate, channels| {
+        (wav.rate, wav.channels) = (rate, channels as u16);
+        wav.samples.extend(s.iter().map(|x| (x * gain * 32767.0).round().clamp(-32768.0, 32767.0) as i16));
+        Ok(true)
+    })
+    .map_err(|_| damaged())?;
+    if wav.samples.is_empty() { Err(damaged()) } else { Ok(wav) }
+}
+
+/// One of our own WAVs, which have nothing between the header and the samples.
+fn parse(data: &[u8], volume: u8) -> Option<Wav> {
     if data.len() < 46 || !data.starts_with(b"RIFF") || &data[36..40] != b"data" {
-        return Err("The sound's file is damaged. Open the sound and save it to make it again.".into());
+        return None;
     }
     let gain = volume.min(100) as i32;
     let samples = data[44..].chunks_exact(2).map(|b| (i16::from_le_bytes([b[0], b[1]]) as i32 * gain / 100) as i16).collect();
     let number = |at: usize| u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
-    Ok(Wav { rate: number(24), channels: number(22) as u16, samples })
+    Some(Wav { rate: number(24), channels: number(22) as u16, samples })
 }
 
-/// Writes a copy with another volume.
+/// What kind of sound file this is, for the window.
+pub fn mime(data: &[u8]) -> &'static str {
+    match data {
+        [b'R', b'I', b'F', b'F', ..] => "audio/wav",
+        [b'f', b'L', b'a', b'C', ..] => "audio/flac",
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "audio/mp4",
+        _ => "audio/mpeg",
+    }
+}
+/// Writes a copy with another volume, always as WAV.
 pub fn with_volume(from: &Path, to: &Path, volume: u8) -> Result<(), String> {
-    let wav = read_wav(from, volume)?;
+    let wav = read(from, volume)?;
     let mut data = header(wav.rate, wav.channels, wav.samples.len() as u32 * 2);
     data.extend(wav.samples.iter().flat_map(|s| s.to_le_bytes()));
     std::fs::write(to, data).map_err(|e| format!("The sound can't be saved: {e}"))
@@ -562,7 +635,7 @@ pub fn with_volume(from: &Path, to: &Path, volume: u8) -> Result<(), String> {
 /// What evening out would still change about a WAV.
 #[cfg(test)]
 pub fn gain_of_wav(file: &Path) -> f64 {
-    let wav = read_wav(file, 100).unwrap();
+    let wav = read(file, 100).unwrap();
     let mut meter = Meter::new(wav.rate, wav.channels as usize);
     for frame in wav.samples.chunks_exact(wav.channels as usize) {
         meter.add(&frame.iter().map(|s| *s as f32 / 32767.0).collect::<Vec<_>>());
@@ -729,12 +802,37 @@ mod tests {
         let at = |n: &str| std::env::temp_dir().join(format!("synesthesia-volume-{}-{n}.wav", std::process::id()));
         std::fs::write(at("a"), test_wav(4)).unwrap();
         with_volume(&at("a"), &at("b"), 50).unwrap();
-        let half = read_wav(&at("b"), 100).unwrap();
+        let half = read(&at("b"), 100).unwrap();
         std::fs::write(at("a"), "RIFF").unwrap();
-        let broken = read_wav(&at("a"), 100).err().unwrap();
+        let broken = read(&at("a"), 100).err().unwrap();
         ["a", "b"].iter().for_each(|n| std::fs::remove_file(at(n)).unwrap());
         assert_eq!((half.rate, half.channels, half.samples), (44_100, 2, vec![i16::MAX / 2; 4]));
         assert!(broken.contains("damaged"));
+    }
+
+    /// A sound keeps its part, its loudness and its effects in every format.
+    #[test]
+    fn every_format_is_made() {
+        let at = |n: &str| std::env::temp_dir().join(format!("synesthesia-make-{}-{n}", std::process::id()));
+        // Any sound will do as the original, so this one is a FLAC of three seconds.
+        let mut out = Encoder::new(&at("from.flac"), Format::Flac, 44_100, 2).unwrap();
+        (0..44_100 * 3).for_each(|i| out.add(&[((i as f64 * 0.06).sin() * 3000.0) as i16; 2]).unwrap());
+        out.finish().unwrap();
+        for fry in [false, true] {
+            let finish = Finish { normalize: true, fry, ..Default::default() };
+            for name in ["a.wav", "a.mp3", "a.m4a", "a.flac"] {
+                make(&at("from.flac"), &at(name), 0.5, 2.5, finish).unwrap();
+                let (made, data) = (read(&at(name), 100).unwrap(), std::fs::read(at(name)).unwrap());
+                let seconds = made.samples.len() as f64 / 2.0 / 44_100.0;
+                println!("{name} fry {fry}: {seconds:.3} s, {} bytes, {}, {:.2} to go", data.len(), mime(&data), gain_of_wav(&at(name)));
+                assert!((1.99..2.12).contains(&seconds) && (gain_of_wav(&at(name)) - 1.0).abs() < 0.08);
+                assert!(mime(&data).ends_with(match name { "a.wav" => "wav", "a.mp3" => "mpeg", "a.m4a" => "mp4", _ => "flac" }));
+                with_volume(&at(name), &at("half.wav"), 50).unwrap();
+                assert_eq!(read(&at("half.wav"), 100).unwrap().samples.len(), made.samples.len());
+                assert!(!at(name).with_extension(format!("{}.part", &name[2..])).exists());
+            }
+        }
+        ["from.flac", "a.wav", "a.mp3", "a.m4a", "a.flac", "half.wav"].iter().for_each(|n| std::fs::remove_file(at(n)).unwrap());
     }
 
     #[test]

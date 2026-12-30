@@ -14,7 +14,7 @@ Windows 10 and 11 · Free and open source
 
 ![The main window: a YouTube link, a Stream Deck page with free and used keys, and the sounds that were added](docs/main.png)
 
-Paste a link and press **Add**. Synesthesia downloads the sound of the video, trims it if you want, and puts it on the next free key. It is one small program that needs no other downloader and no administrator rights.
+Paste a link and press **Add**. Synesthesia downloads the sound of the video, trims it if you want, saves it as WAV, MP3, FLAC or M4A, and puts it on the next free key. It is one small program that needs no other downloader and no administrator rights.
 
 ## Get started
 
@@ -31,6 +31,8 @@ Windows may say that it doesn't know the program, because it isn't signed with a
 - **Trim** by dragging the handles. Hold one still for a second, and the waveform zooms in so you can place it exactly.
 - **Remove silence** cuts the empty part at the start and end.
 - **Remove pops** takes out clicks.
+- **Trim for Discord soundboard** cuts a sound to 5 seconds and saves it as an MP3, so Discord accepts it. Upload it in Discord under Server Settings, Soundboard.
+- **File format** is up to you: WAV or MP3 for most uses, or FLAC and M4A. Choose it next to **Trim first** for new sounds, or here for one sound. You can change it any time.
 - **Normalize** makes every sound about as loud as the others.
 - **Deep fry**, **Nuke it** and **Extreme low quality** ruin a sound on purpose.
 
@@ -82,23 +84,29 @@ You choose one when you install, and can switch in Settings at any time.
 
 | | Full | Lite |
 | --- | :---: | :---: |
-| Download, trim and effects | ✓ | ✓ |
+| Download, trim, effects and file formats | ✓ | ✓ |
 | Hotkey for the video you are watching | ✓ | ✓ |
 | Stream Deck, GoXLR, keyboard and MIDI pads | ✓ | |
 | Virtual soundboards | ✓ | |
 
-**Lite** is only a downloader and editor. It saves every sound as a WAV file and leaves your devices alone.
+**Lite** is only a downloader and editor. It saves your sounds in a folder, in the format you choose, and leaves your devices alone.
 
 ![The Lite version, with only a link, a download button and your sounds](docs/lite.png)
 
 ## Good to know
 
-- Your sounds are WAV files in `Music\Synesthesia`, so any other program can use them.
+- Your sounds are normal sound files in `Music\Synesthesia`, so any other program can use them.
 - Synesthesia tells you when there is a new version, and installs it when you press **Update**.
 - It talks only to YouTube for the sounds and to GitHub for new versions. It has no account and collects nothing.
+- Found a bug? Press **Report a bug** in Settings. It opens a report here with your version filled in.
 - Private, age-limited and live videos can't be downloaded.
 - YouTube changes things from time to time. If downloads stop working, look for a new version.
 - MIDI pads, macro pads, Voicemod and Soundpad haven't been tried with the real thing yet. If you have one, [tell us how it goes](https://github.com/Sqaid/synesthesia/issues).
+
+## Contributors
+
+- [Sqaid](https://github.com/Sqaid): idea, design decisions and testing
+- [Claude](https://claude.com/claude-code), an AI by Anthropic: code and this page
 
 ## Made with
 

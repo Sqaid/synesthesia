@@ -1,7 +1,7 @@
 //! Settings and the list of sounds, kept as two small files in %APPDATA%\Synesthesia.
 //! The sounds themselves are in the person's Music folder.
 
-use crate::{audio::Finish, deck::Spot, pads::Trigger};
+use crate::{audio::Finish, deck::Spot, encode::Format, pads::Trigger};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     fs,
@@ -29,6 +29,8 @@ pub struct Config {
     pub thumbnail: bool,
     /// Make a new sound as loud as the others.
     pub normalize: bool,
+    /// What a new sound is saved as.
+    pub format: Format,
     /// Look for a newer Synesthesia once a day.
     pub check_updates: bool,
     /// What the button at the top opens: "streamdeck", a program from `software.rs`, or
@@ -48,7 +50,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { lite: None, device: String::new(), background: true, output: "same".into(), volume: 50, press: 1, page: None, thumbnail: false, normalize: false, check_updates: true, software: String::new(), software_file: None, soundboard_file: None, easter_eggs: true, link_key: None, link_deck: None, folder: PathBuf::new() }
+        Self { lite: None, device: String::new(), background: true, output: "same".into(), volume: 50, press: 1, page: None, thumbnail: false, normalize: false, format: Format::Wav, check_updates: true, software: String::new(), software_file: None, soundboard_file: None, easter_eggs: true, link_key: None, link_deck: None, folder: PathBuf::new() }
     }
 }
 
@@ -160,7 +162,7 @@ pub fn short_name(title: &str) -> String {
 }
 
 /// A free file name in `folder` that Windows accepts.
-pub fn free_file(folder: &Path, name: &str) -> PathBuf {
+pub fn free_file(folder: &Path, name: &str, format: Format) -> PathBuf {
     let clean: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c }).collect();
     let mut clean = clean.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(['.', ' ']).to_owned();
     let device = clean.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
@@ -170,7 +172,7 @@ pub fn free_file(folder: &Path, name: &str) -> PathBuf {
         clean = format!("Sound {clean}").trim_end().to_owned();
     }
     (1..)
-        .map(|n| folder.join(if n == 1 { format!("{clean}.wav") } else { format!("{clean} ({n}).wav") }))
+        .map(|n| folder.join(if n == 1 { format!("{clean}.{}", format.extension()) } else { format!("{clean} ({n}).{}", format.extension()) }))
         .find(|p| !p.exists())
         .unwrap()
 }
@@ -194,7 +196,7 @@ mod tests {
 
     #[test]
     fn files() {
-        let at = |n: &str| free_file(Path::new("Z:\\none"), n).file_name().unwrap().to_string_lossy().into_owned();
+        let at = |n: &str| free_file(Path::new("Z:\\none"), n, Format::Wav).file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(at("AC/DC: what?"), "AC DC what.wav");
         assert_eq!(at("con"), "Sound con.wav");
         assert_eq!(at("COM1.x"), "Sound COM1.x.wav");
@@ -207,7 +209,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("synesthesia-names-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("a.wav"), "").unwrap();
-        let next = free_file(&dir, "a");
+        assert_eq!(free_file(&dir, "a", Format::Mp3), dir.join("a.mp3"));
+        let next = free_file(&dir, "a", Format::Wav);
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(next, dir.join("a (2).wav"));
     }

@@ -191,7 +191,7 @@ function placeOf(s) {
 
 function showDeck() {
   if (lite()) {
-    $('where').textContent = 'It is saved as a WAV file in your sounds folder. You can trim and change it any time.'
+    $('where').textContent = 'It is saved in your sounds folder. You can trim and change it any time.'
     $('go').disabled = false
     return $('go').replaceChildren(icon('update'), 'Download')
   }
@@ -293,6 +293,11 @@ $('open').onclick = () => attempt(async () => {
 })
 $('thumbnail').onchange = (e) => attempt(async () => { config = await call('config', { thumbnail: e.target.checked }) }).then(() => (e.target.checked = config.thumbnail))
 
+/** The formats every device can play. WAV starts without a delay, and MP3 is small and works everywhere. */
+const FORMATS = [['Recommended', ['wav', 'mp3']], ['Other formats', ['flac', 'm4a']]]
+const formatOptions = (now) => FORMATS.map(([label, all]) => h('optgroup', { label }, all.map((f) => h('option', { value: f, selected: f === now }, f.toUpperCase()))))
+const formatOf = (s) => { const f = s.file.split('.').pop().toLowerCase(); return FORMATS.some(([, all]) => all.includes(f)) ? f : 'wav' }
+$('format').onchange = (e) => attempt(async () => { config = await call('config', { format: e.target.value }) }).then(() => (e.target.value = config.format))
 $('normalize').onchange = (e) => attempt(async () => { config = await call('config', { normalize: e.target.checked }) }).then(() => (e.target.checked = config.normalize))
 
 // ---- shortcuts and pads ----
@@ -453,7 +458,7 @@ function boom() {
 // Effects can’t be done here, so then the file that Synesthesia made is played. It begins at `start`.
 const EFFECTS = ['fry', 'nuke', 'low', 'pops']
 const hasEffects = (s) => EFFECTS.some((e) => s[e])
-const madeUrl = (s) => (hasEffects(s) ? `/media/${s.id}.wav?${[s.start, s.end, s.normalize, ...EFFECTS.map((e) => s[e])].join('-')}` : null)
+const madeUrl = (s) => (hasEffects(s) ? `/media/${s.id}.made?${[formatOf(s), s.start, s.end, s.normalize, ...EFFECTS.map((e) => s[e])].join('-')}` : null)
 function playSound(s, { from = s.start, start = s.start, end = s.end, volume = s.volume, gain = s.gain, made = madeUrl(s), tick = () => {}, over = () => {} } = {}) {
   stopSound()
   const me = (playing = { id: s.id, start, end, tick, over, made })
@@ -712,7 +717,7 @@ function edit(s, wanted = null) {
     try { await job() } catch (e) { note(e.message, true) } finally { busy = false; buttons.forEach((b) => (b.disabled = false)) }
   }
   const save = async () => {
-    const r = await call('edit', { id: s.id, name: name.value, start, end, volume, press, thumbnail, finish: { normalize, ...on }, trigger: keys })
+    const r = await call('edit', { id: s.id, name: name.value, start, end, volume, press, thumbnail, finish: { normalize, ...on }, format: format.value, trigger: keys })
     swap(r.sound)
     if (r.problem) note(`Saved, but not everything could be changed. ${r.problem}`, true)
     return r
@@ -726,14 +731,23 @@ function edit(s, wanted = null) {
     note(`Removed ${less.toFixed(less < 0.1 ? 2 : 1)} s of silence.`)
   })
   noSilence.title = 'Moves the handles to where the sound starts and ends'
+  const format = h('select', { 'aria-label': 'File format' }, formatOptions(formatOf(s)))
+  // Discord takes 5.2 seconds and 512 KB, as MP3 or OGG. A WAV of five seconds is already too big.
+  const forDiscord = h('button', { title: 'At most 5 seconds, as an MP3', onclick: () => {
+    const cut = end - start > 5.005, mp3 = format.value === 'mp3'
+    if (!cut && mp3) return note('This already fits Discord’s soundboard.')
+    if (cut) { stopSound(); setEnd(start + 5) }
+    format.value = 'mp3'
+    note(cut ? 'Cut to 5 seconds from the start handle, as an MP3. Press Save to keep it.' : 'The length already fits. It is saved as an MP3 now, which Discord takes. Press Save to keep it.')
+  } }, icon('cut', 16), 'Trim for Discord soundboard')
 
   box.replaceChildren(
     h('div', { className: 'title' }, name, h('button', { className: 'plain', title: 'Open the video on YouTube', onclick: () => call('open_video', { id: s.id }) }, icon('link', 16), 'YouTube'),
       h('button', { className: 'plain square', 'aria-label': 'Close', title: 'Close', onclick: () => box.close() }, icon('close'))),
     wave,
     h('div', { className: 'transport' }, button, long, here('Start here', setStart), here('End here', setEnd), h('label', {}, 'From', from), h('label', {}, 'to', until)),
+    h('div', { className: 'effects cuts' }, noSilence, forDiscord, h('span', { className: 'grow' }), h('label', {}, 'File format', format)),
     h('div', { className: 'effects' },
-      noSilence,
       effect('pops', 'Remove pops', 'Takes out clicks and pops'),
       effect('fry', 'Deep fry', 'Far too much bass, distortion and crunch, like the memes'),
       effect('nuke', 'Nuke it', 'Deep fry, but much harsher'),
@@ -845,14 +859,16 @@ function showSettings() {
     card('info', 'How Synesthesia works',
       h('p', {}, 'Synesthesia downloads only the sound of a video, straight from YouTube. It needs no other downloader.'),
       ...(lite() ? [
-        h('p', {}, 'Every sound is a WAV file in your sounds folder, so any other program can use it. The original is kept, so you can trim it again or undo an effect later.'),
+        h('p', {}, 'Every sound is a normal sound file in your sounds folder, so any other program can use it. The original is kept, so you can trim it again or undo an effect later.'),
         h('p', { className: 'soft' }, 'If YouTube changes something and downloads stop working, Synesthesia needs an update.')] : [
       h('p', {}, 'It finds the devices you have by itself: everything in the Stream Deck app, a GoXLR with the GoXLR Utility running, and MIDI pads. For anything else, let the device’s own software send a keyboard shortcut and choose that here.'),
       h('p', {}, 'Your Stream Deck shows the page with the new key for a moment while it is added, then goes back to where you were. Keys you already have are never replaced.'),
       h('p', {}, 'When a page is full, Synesthesia makes a new one after it, with arrows back and forth and the page number. If there is no free key for the arrow, one of your sounds moves to the new page. You see which one before you add.'),
       h('p', { className: 'soft' }, `Keys on a Stream Deck or GoXLR keep working when Synesthesia is closed. If YouTube changes something and downloads stop working, Synesthesia needs an update.`)])),
     canContact && card('bug', 'Found a bug?',
-      row('Opens the developer’s GitHub page in your browser.', null, h('button', { onclick: () => attempt(() => call('contact')) }, icon('link', 16), 'Contact the developer')))))
+      row('Both open GitHub in your browser. You need a free account there to report a bug.', null, h('span', { className: 'both' },
+        canUpdate && h('button', { onclick: () => attempt(() => call('report')) }, icon('bug', 16), 'Report a bug'),
+        h('button', { onclick: () => attempt(() => call('contact')) }, icon('link', 16), 'Contact the developer'))))))
 }
 
 // ---- updates ----
@@ -932,7 +948,7 @@ document.addEventListener('contextmenu', (e) => { if (!e.target.matches('input[t
 
 attempt(async () => {
   await loadState()
-  $('thumbnail').checked = config.thumbnail; $('normalize').checked = config.normalize
+  $('thumbnail').checked = config.thumbnail; $('normalize').checked = config.normalize; $('format').replaceChildren(...formatOptions(config.format))
   if (update) showUpdate()
   $('banner').hidden = setup.here || setup.start_menu
   showEdition(); view('sounds'); showDeck(); showGrid(); $('link').focus()

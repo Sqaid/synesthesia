@@ -8,6 +8,7 @@ mod audio;
 mod browser;
 mod deck;
 mod effects;
+mod encode;
 mod goxlr;
 mod library;
 mod pads;
@@ -195,12 +196,14 @@ fn serve(app: &App, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> 
             let mime = match kind {
                 "jpg" => "image/jpeg",
                 "m4a" => "audio/mp4",
-                "wav" | "preview" => "audio/wav",
+                "preview" => "audio/wav",
+                "made" => "",
                 "waveform" => "application/octet-stream",
                 _ => return missing(),
             };
             // Only files of known sounds: the id is looked up, never used as a path.
             let Some(data) = app.media(id, kind) else { return missing() };
+            let mime = if kind == "made" { audio::mime(&data) } else { mime };
             let range = request.headers().get(header::RANGE).and_then(|r| part(r.to_str().ok()?, data.len()));
             let reply = Response::builder().header(header::CONTENT_TYPE, mime).header(header::ACCEPT_RANGES, "bytes");
             match range {

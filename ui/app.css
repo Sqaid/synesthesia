@@ -189,6 +189,8 @@ dialog button:not(.main, .plain), dialog select { background-color: var(--bg); }
 .head-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; }
 .transport { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 14px 0 10px; }
 .effects { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 20px; }
+.effects.cuts { margin-bottom: 10px; }
+.effects label { display: flex; align-items: center; gap: 10px; color: var(--soft); }
 .effect[aria-pressed='true'] { border-color: var(--hot); color: var(--hot); }
 .transport label { display: flex; align-items: center; gap: 8px; color: var(--soft); }
 .transport input { width: 84px; text-align: center; font-variant-numeric: tabular-nums; }

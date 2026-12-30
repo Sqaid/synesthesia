@@ -44,6 +44,12 @@ pub struct Source {
     home: String,
 }
 
+/// The page for a new bug report, which already says which version it is about.
+pub fn report(repository: &str, edition: &str) -> String {
+    let text = format!("What went wrong:\n\n\nWhat you did just before:\n\n\nSynesthesia {} ({edition})", env!("CARGO_PKG_VERSION"));
+    format!("{repository}/issues/new?body={}", text.replace('\n', "%0A").replace(' ', "%20"))
+}
+
 impl Source {
     /// Nothing if this copy was built without an address.
     pub fn new() -> Option<Self> {
@@ -161,6 +167,13 @@ fn offline(e: &ureq::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_has_the_version() {
+        let page = report("https://github.com/a/b", "Lite");
+        assert!(page.starts_with("https://github.com/a/b/issues/new?body=What%20went%20wrong:%0A"), "{page}");
+        assert!(page.ends_with(&format!("Synesthesia%20{}%20(Lite)", env!("CARGO_PKG_VERSION"))) && !page.contains([' ', '\n']));
+    }
     use serde_json::json;
     use std::{io::Write, net::TcpListener};
 
