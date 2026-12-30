@@ -103,11 +103,6 @@ You choose one when you install, and can switch in Settings at any time.
 - YouTube changes things from time to time. If downloads stop working, look for a new version.
 - MIDI pads, macro pads, Voicemod and Soundpad haven't been tried with the real thing yet. If you have one, [tell us how it goes](https://github.com/Sqaid/synesthesia/issues).
 
-## Contributors
-
-- [Sqaid](https://github.com/Sqaid): idea, design decisions and testing
-- [Claude](https://claude.com/claude-code), an AI by Anthropic: code and this page
-
 ## Made with
 
 [wry, tao and tray-icon](https://github.com/tauri-apps), [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL 2.0), [ureq](https://github.com/algesten/ureq), and `WebView2Loader.dll` by Microsoft. The window itself is shown by Microsoft Edge WebView2, which is part of Windows 11 and most copies of Windows 10.
