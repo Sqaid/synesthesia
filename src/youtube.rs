@@ -424,7 +424,7 @@ mod tests {
         let plain = fs::metadata(&wav).unwrap().len();
         for (fry, nuke, low, pops) in [(true, false, false, false), (false, true, false, false), (false, false, true, false), (false, false, false, true), (false, true, true, true)] {
             for normalize in [false, true] {
-                crate::audio::make(&f, &wav, 2.0, 5.5, crate::audio::Finish { normalize, fry, nuke, low, pops }).unwrap();
+                crate::audio::make(&f, &wav, 2.0, 5.5, crate::audio::Finish { normalize, fry, nuke, low, pops, ..Default::default() }).unwrap();
                 println!("fry {fry} nuke {nuke} low {low} pops {pops} normalize {normalize}: {:.2} to go", crate::audio::gain_of_wav(&wav));
                 assert_eq!(fs::metadata(&wav).unwrap().len(), plain, "effects keep the length");
             }

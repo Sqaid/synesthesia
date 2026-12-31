@@ -31,6 +31,8 @@ pub struct Config {
     pub normalize: bool,
     /// What a new sound is saved as.
     pub format: Format,
+    /// The order of the sounds in the window, as one of its `ORDERS`.
+    pub sort: String,
     /// Look for a newer Synesthesia once a day.
     pub check_updates: bool,
     /// What the button at the top opens: "streamdeck", a program from `software.rs`, or
@@ -50,14 +52,18 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { lite: None, device: String::new(), background: true, output: "same".into(), volume: 50, press: 1, page: None, thumbnail: false, normalize: false, format: Format::Wav, check_updates: true, software: String::new(), software_file: None, soundboard_file: None, easter_eggs: true, link_key: None, link_deck: None, folder: PathBuf::new() }
+        Self { lite: None, device: String::new(), background: true, output: "same".into(), volume: 50, press: 1, page: None, thumbnail: false, normalize: false, format: Format::Wav, sort: "new".into(), check_updates: true, software: String::new(), software_file: None, soundboard_file: None, easter_eggs: true, link_key: None, link_deck: None, folder: PathBuf::new() }
     }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Sound {
     pub id: String,
+    /// Empty if it came from a file and not from YouTube.
     pub video: String,
+    /// What kind of file the untouched original is.
+    #[serde(default = "m4a")]
+    pub original: String,
     pub name: String,
     pub video_title: String,
     pub author: String,
@@ -69,6 +75,9 @@ pub struct Sound {
     pub press: u8,
     pub peaks: Vec<u8>,
     pub file: PathBuf,
+    /// How big that file is.
+    #[serde(default)]
+    pub bytes: u64,
     /// Seconds since 1970.
     pub created: u64,
     /// Its key shows the thumbnail of the video.
@@ -79,7 +88,7 @@ pub struct Sound {
     pub normalize: bool,
     #[serde(default = "one")]
     pub gain: f64,
-    /// Deep fried, nuked, in extreme low quality, and without pops.
+    /// Deep fried, nuked, in low quality, and without pops.
     #[serde(default)]
     pub fry: bool,
     #[serde(default)]
@@ -88,6 +97,26 @@ pub struct Sound {
     pub low: bool,
     #[serde(default)]
     pub pops: bool,
+    /// How low the quality is if it is `low`, from 0 to 100. It was always this half before.
+    #[serde(default = "half")]
+    pub amount: u8,
+    /// The same for how deep fried it is.
+    #[serde(default = "half")]
+    pub fry_amount: u8,
+    /// How many times as fast, how many semitones higher, two fades in seconds, and how many dB louder.
+    #[serde(default = "one")]
+    pub speed: f64,
+    #[serde(default)]
+    pub pitch: f64,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+    #[serde(default)]
+    pub boost: f64,
+    /// The name without what Synesthesia added to tell a copy apart. Nothing if the person chose the name.
+    #[serde(default)]
+    pub base: Option<String>,
     /// The key that plays it: Stream Deck's id for it, or one from `goxlr.rs`.
     pub key: Option<String>,
     /// The virtual soundboard it was added to.
@@ -98,16 +127,33 @@ pub struct Sound {
     pub trigger: Option<Trigger>,
 }
 
+fn m4a() -> String {
+    "m4a".into()
+}
+
+pub fn half() -> u8 {
+    50
+}
+
 fn one() -> f64 {
     1.0
 }
 
 impl Sound {
     pub fn finish(&self) -> Finish {
-        Finish { normalize: self.normalize, fry: self.fry, nuke: self.nuke, low: self.low, pops: self.pops }
+        Finish { normalize: self.normalize, fry: self.fry, nuke: self.nuke, low: self.low, pops: self.pops, amount: self.amount, fry_amount: self.fry_amount, speed: self.speed, pitch: self.pitch, fade_in: self.fade_in, fade_out: self.fade_out, boost: self.boost }
     }
 
-    /// The untouched download and the picture, kept so the sound can be trimmed again.
+    pub fn weigh(&mut self) {
+        self.bytes = fs::metadata(&self.file).map_or(0, |m| m.len());
+    }
+
+    /// The untouched original, kept so the sound can be trimmed again.
+    pub fn untouched(&self) -> PathBuf {
+        self.extra(&self.original)
+    }
+
+    /// What is kept beside a sound: the original and the pictures.
     pub fn extra(&self, extension: &str) -> PathBuf {
         extras(self.file.parent().unwrap_or(Path::new(""))).join(format!("{}.{extension}", self.id))
     }
@@ -161,8 +207,8 @@ pub fn short_name(title: &str) -> String {
     if name.trim().is_empty() { "Sound".into() } else { name.trim_end().to_owned() }
 }
 
-/// A free file name in `folder` that Windows accepts.
-pub fn free_file(folder: &Path, name: &str, format: Format) -> PathBuf {
+/// A name that Windows accepts for a file, without what comes after the dot.
+pub fn clean_name(name: &str) -> String {
     let clean: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c }).collect();
     let mut clean = clean.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(['.', ' ']).to_owned();
     let device = clean.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
@@ -171,6 +217,12 @@ pub fn free_file(folder: &Path, name: &str, format: Format) -> PathBuf {
     if clean.is_empty() || reserved {
         clean = format!("Sound {clean}").trim_end().to_owned();
     }
+    clean
+}
+
+/// A free file name in `folder` that Windows accepts.
+pub fn free_file(folder: &Path, name: &str, format: Format) -> PathBuf {
+    let clean = clean_name(name);
     (1..)
         .map(|n| folder.join(if n == 1 { format!("{clean}.{}", format.extension()) } else { format!("{clean} ({n}).{}", format.extension()) }))
         .find(|p| !p.exists())

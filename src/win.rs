@@ -87,6 +87,12 @@ pub fn open(target: impl AsRef<OsStr>) {
     unsafe { ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL) };
 }
 
+/// Opens the folder of a file, with the file selected.
+pub fn show(file: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
+}
+
 /// Copies a file. Pasted into a file window it is its location, anywhere else the file itself.
 pub fn copy_file(file: &Path) -> Result<(), String> {
     let text = wide(file);

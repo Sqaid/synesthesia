@@ -87,11 +87,12 @@ pub enum Plan {
 /// How a key plays its sound, in Stream Deck's own terms.
 pub struct Play<'a> {
     pub file: &'a Path,
-    pub title: String,
+    /// Nothing leaves the title of a key as it is.
+    pub title: Option<String>,
     pub volume: u8,
     pub press: u8,
-    /// Empty means the default output of Windows.
-    pub output: String,
+    /// Empty means the default output of Windows. Nothing leaves it as it is.
+    pub output: Option<String>,
     pub picture: Picture,
 }
 
@@ -106,11 +107,15 @@ pub enum Picture {
 
 impl Play<'_> {
     fn settings(&self) -> Value {
-        json!({ "path": self.file, "volume": self.volume, "actionType": self.press, "outputType": self.output })
+        let mut all = json!({ "path": self.file, "volume": self.volume, "actionType": self.press });
+        if let Some(output) = &self.output {
+            all["outputType"] = json!(output);
+        }
+        all
     }
     fn key(&self) -> NewKey {
         let picture = if let Picture::Set(file) = &self.picture { Some(file.clone()) } else { None };
-        NewKey { action: SOUND, title: self.title.clone(), settings: self.settings(), picture }
+        NewKey { action: SOUND, title: self.title.clone().unwrap_or_default(), settings: self.settings(), picture }
     }
 }
 
@@ -119,6 +124,26 @@ struct NewKey {
     action: &'static str,
     title: String,
     settings: Value,
+    picture: Option<PathBuf>,
+}
+
+/// What a key plays that Synesthesia didn't make.
+#[derive(Debug, PartialEq)]
+pub struct Found {
+    pub file: PathBuf,
+    /// What the key says. Can be empty.
+    pub title: String,
+    pub volume: u8,
+    pub press: u8,
+    /// Everything about the key, to bring it back. Nothing if that can't be done.
+    pub was: Value,
+}
+
+/// A key that was taken off, with all that is needed to put it back.
+pub struct Taken {
+    spot: Spot,
+    action: String,
+    copy: Value,
     picture: Option<PathBuf>,
 }
 
@@ -484,18 +509,116 @@ fn change(t: &mut impl Tools, pages: &[Page], key: &str, play: &Play) -> Result<
             // Stream Deck has no command for this, so the key is made anew in the same place.
             let at = page.keys.iter().find(|k| k.id == key).map(|k| (k.col, k.row)).ok_or(Fault::Lost)?;
             let mut copy = read_key(t, key)?;
-            copy["title"] = json!(play.title);
+            if let Some(title) = &play.title {
+                copy["title"] = json!(title);
+            }
             copy["settings"].as_object_mut().into_iter().for_each(|s| s.extend(play.settings().as_object().cloned().unwrap_or_default()));
             t.call("action_delete", json!({ "action_id": key }))?;
             return place(t, &page.id, at, SOUND, copy).map(Some);
         }
-        t.call("action_set_title", json!({ "action_id": key, "title": play.title }))?;
+        if let Some(title) = &play.title {
+            t.call("action_set_title", json!({ "action_id": key, "title": title }))?;
+        }
         t.call("action_set_settings", json!({ "id": key, "settings": play.settings() }))?;
         if let Picture::Set(file) = &play.picture {
             t.call("action_set_icon", json!({ "action_id": key, "icon": file }))?;
         }
         Ok(Some(key.to_owned()))
     })
+}
+
+/// What a key plays now.
+fn sound_on(t: &mut impl Tools, pages: &[Page], key: &str) -> Result<Found, Fault> {
+    let page = holding(pages, key).ok_or(Fault::Refused("that key is gone".into()))?;
+    let copy = on_page(t, pages, page, |t| read_key(t, key))?;
+    let settings = &copy["settings"];
+    Ok(Found {
+        file: PathBuf::from(text(&settings["path"])),
+        title: text(&copy["title"]),
+        volume: settings["volume"].as_f64().unwrap_or(100.0).clamp(0.0, 100.0) as u8,
+        press: number(&settings["actionType"]).min(3) as u8,
+        was: copy.clone(),
+    })
+}
+
+/// Makes a key play and say what it did when `was` was read.
+fn restore(t: &mut impl Tools, pages: &[Page], key: &str, was: &Value) -> Result<(), Fault> {
+    let page = holding(pages, key).ok_or(Fault::Refused("that key is gone".into()))?;
+    on_page(t, pages, page, |t| {
+        t.call("action_set_title", json!({ "action_id": key, "title": was["title"] }))?;
+        t.call("action_set_settings", json!({ "id": key, "settings": was["settings"] })).map(drop)
+    })
+}
+
+/// Takes a key off, and returns what is needed to put it back.
+fn take(t: &mut impl Tools, pages: &[Page], key: &str, picture: impl Fn(&str) -> Option<PathBuf>) -> Result<Option<Taken>, Fault> {
+    let Some(page) = with_key(pages, key, movable) else { return Ok(None) };
+    let old = page.keys.iter().find(|k| k.id == key).ok_or(Fault::Lost)?;
+    let picture = picture(&page.profile);
+    on_page(t, pages, page, |t| {
+        let copy = read_key(t, key).ok(); // it goes in any case
+        t.call("action_delete", json!({ "action_id": key }))?;
+        Ok(copy.map(|copy| Taken { spot: Spot { page: page.id.clone(), key: Some((old.col, old.row)) }, action: old.action.clone(), copy, picture }))
+    })
+}
+
+/// Puts a key back that was taken off, and returns its new id.
+fn put_back(t: &mut impl Tools, pages: &[Page], old: &Taken) -> Result<String, Fault> {
+    let no = |why: &str| Fault::Refused(why.into());
+    let page = pages.iter().find(|p| p.id == old.spot.page).ok_or_else(|| no("that page is gone"))?;
+    let at = old.spot.key.filter(|at| page.free(*at)).ok_or_else(|| no("that key is taken"))?;
+    on_page(t, pages, page, |t| {
+        let id = place(t, &page.id, at, &old.action, old.copy.clone())?;
+        if let Some(file) = &old.picture {
+            let _ = t.call("action_set_icon", json!({ "action_id": id, "icon": file })); // only looks
+        }
+        Ok(id)
+    })
+}
+
+/// Moves a key to another place. On the same page it can swap with another sound.
+/// Returns the old and new ids of the keys that got a new one.
+fn relocate(t: &mut impl Tools, pages: &[Page], key: &str, to: &Spot, picture: impl Fn(&str) -> Option<PathBuf>) -> Result<Vec<(String, String)>, Fault> {
+    let no = |why: &str| Fault::Refused(why.into());
+    let from = with_key(pages, key, movable).ok_or_else(|| no("that key is gone"))?;
+    let old = from.keys.iter().find(|k| k.id == key).ok_or(Fault::Lost)?;
+    let page = pages.iter().find(|p| p.id == to.page).ok_or_else(|| no("that page is gone"))?;
+    let at = to.key.ok_or_else(|| no("there is no key to move it to"))?;
+    if at == (old.col, old.row) && page.id == from.id {
+        return Ok(vec![]);
+    }
+    if from.pinned.contains(old) {
+        return Err(no("this key shows on every page, so it can only be moved in the Stream Deck app"));
+    }
+    if page.id == from.id {
+        let other = page.keys.iter().find(|k| (k.col, k.row) == at);
+        if !page.free(at) && !other.is_some_and(|k| k.sound && !page.pinned.contains(k)) {
+            return Err(no("that key is taken"));
+        }
+        let done = on_page(t, pages, page, |t| {
+            t.call("action_move", json!({ "layer_id": page.id, "col": old.col, "row": old.row, "dest_col": at.0, "dest_row": at.1 }))
+        })?;
+        let new = |v: &Value, old: &str| v["id"].as_str().filter(|id| *id != old).map(|id| (old.to_owned(), id.to_owned()));
+        return Ok([new(&done["action"], key), other.and_then(|k| new(&done["swapped_with"], &k.id))].into_iter().flatten().collect());
+    }
+    if !page.free(at) {
+        return Err(no("that key is taken"));
+    }
+    // To another page it is made anew. The old one only goes once the new one is there.
+    let picture = picture(&from.profile);
+    let copy = on_page(t, pages, from, |t| read_key(t, key))?;
+    let new = on_page(t, pages, page, |t| {
+        let id = place(t, &page.id, at, &old.action, copy)?;
+        if let Some(file) = picture {
+            let _ = t.call("action_set_icon", json!({ "action_id": id, "icon": file })); // only looks
+        }
+        Ok(id)
+    })?;
+    if let Err(e) = on_page(t, pages, from, |t| t.call("action_delete", json!({ "action_id": key }))) {
+        let _ = on_page(t, pages, page, |t| t.call("action_delete", json!({ "action_id": new })));
+        return Err(e);
+    }
+    Ok(vec![(key.to_owned(), new)])
 }
 
 /// Carries out a plan. Without a key, it only makes the page.
@@ -737,10 +860,40 @@ impl Deck {
         self.run(|link, pages| change(link, pages, key, play))
     }
 
+    pub fn sound_on(&self, key: &str) -> Result<Found, String> {
+        self.run(|link, pages| sound_on(link, pages, key))
+    }
+
+    /// `picture` is what the key shows, if Synesthesia knows it. Otherwise it is looked up.
+    pub fn relocate(&self, key: &str, to: &Spot, picture: Option<PathBuf>) -> Result<Vec<(String, String)>, String> {
+        self.run(|link, pages| relocate(link, pages, key, to, |profile| picture.clone().or_else(|| pictures(profile).keys.remove(key))))
+    }
+
+    pub fn restore(&self, key: &str, was: &Value) -> Result<(), String> {
+        self.run(|link, pages| restore(link, pages, key, was))
+    }
+
+    /// `picture` is what the key shows, if Synesthesia knows it. Any other is copied to `keep`, because it goes with the key.
+    pub fn take(&self, key: &str, picture: Option<PathBuf>, keep: &Path) -> Result<Option<Taken>, String> {
+        self.run(|link, pages| {
+            take(link, pages, key, |profile| {
+                picture.clone().or_else(|| {
+                    let from = pictures(profile).keys.remove(key)?;
+                    let to = keep.with_extension(from.extension()?);
+                    fs::copy(from, &to).ok().map(|_| to)
+                })
+            })
+        })
+    }
+
+    pub fn put_back(&self, old: &Taken) -> Result<String, String> {
+        self.run(|link, pages| put_back(link, pages, old))
+    }
+
     /// Takes a key made earlier off the Stream Deck.
     pub fn remove(&self, key: &str) -> Result<(), String> {
         self.run(|link, pages| {
-            let Some(page) = with_key(pages, key, |k| k.sound || k.action == OPEN) else { return Ok(()) };
+            let Some(page) = with_key(pages, key, movable) else { return Ok(()) };
             on_page(link, pages, page, |l| l.call("action_delete", json!({ "action_id": key })))?;
             Ok(())
         })
@@ -750,6 +903,11 @@ impl Deck {
 /// The page with this key, as long as it still plays a sound.
 fn holding<'a>(pages: &'a [Page], key: &str) -> Option<&'a Page> {
     with_key(pages, key, |k| k.sound)
+}
+
+/// The kinds of keys Synesthesia makes itself.
+fn movable(k: &Key) -> bool {
+    k.sound || k.action == OPEN
 }
 
 fn with_key<'a>(pages: &'a [Page], key: &str, fits: impl Fn(&Key) -> bool) -> Option<&'a Page> {
@@ -820,7 +978,21 @@ fn count_outputs(v: &Value, seen: &mut HashMap<String, usize>) {
 }
 
 /// Breaks a name into short lines, because a key is only about nine letters wide.
-pub fn key_title(name: &str) -> String {
+/// If `base` is the name without what tells a copy apart, that addition is always there.
+pub fn key_title(name: &str, base: Option<&str>) -> String {
+    if let Some((base, more)) = base.and_then(|b| Some((b, name.strip_prefix(b)?))).filter(|(_, more)| !more.trim().is_empty()) {
+        let (base, more) = (lines_of(base), lines_of(more));
+        if base.len() + more.len() > 3 {
+            let more = &more[..more.len().min(2)];
+            return base.iter().take(3 - more.len()).chain(more).map(String::as_str).collect::<Vec<_>>().join("\n");
+        }
+    }
+    let mut lines = lines_of(name);
+    lines.truncate(3);
+    lines.join("\n")
+}
+
+fn lines_of(name: &str) -> Vec<String> {
     const WIDE: usize = 9;
     let mut lines: Vec<String> = Vec::new();
     for word in name.split_whitespace() {
@@ -834,8 +1006,7 @@ pub fn key_title(name: &str) -> String {
             _ => lines.push(word.to_owned()),
         }
     }
-    lines.truncate(3);
-    lines.join("\n")
+    lines
 }
 
 #[cfg(test)]

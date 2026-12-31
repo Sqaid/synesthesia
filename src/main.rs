@@ -11,6 +11,7 @@ mod effects;
 mod encode;
 mod goxlr;
 mod library;
+mod pack;
 mod pads;
 mod picture;
 mod player;
@@ -35,7 +36,7 @@ use tray_icon::{
     MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 use wry::{
-    http::{header, Request, Response, StatusCode},
+    http::{header, Method, Request, Response, StatusCode},
     NewWindowResponse, WebContext, WebViewBuilder,
 };
 
@@ -131,6 +132,9 @@ fn run(hidden: bool) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(&window)?;
 
+    if !hidden {
+        state.opened();
+    }
     let to_window = events.create_proxy();
     let mut in_tray = if hidden { tray(&to_window) } else { None };
     events.run(move |event, _, flow| {
@@ -139,6 +143,9 @@ fn run(hidden: bool) -> Result<(), Box<dyn std::error::Error>> {
         match event {
             Event::UserEvent(Ask::Script(js)) => drop(view.evaluate_script(&js)),
             Event::UserEvent(Ask::Show) => {
+                if !window.is_visible() {
+                    state.opened();
+                }
                 window.set_visible(true);
                 window.set_minimized(false);
                 window.set_focus();
@@ -186,6 +193,11 @@ fn serve(app: &App, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> 
             .unwrap()
     };
     let missing = || Response::builder().status(StatusCode::NOT_FOUND).body(Cow::Borrowed(&[][..])).unwrap();
+    // A file that was dropped on the window comes in pieces.
+    if let (&Method::POST, Some(id)) = (request.method(), request.uri().path().strip_prefix("/upload/")) {
+        let status = if app.take_in(id, request.body()).is_ok() { StatusCode::OK } else { StatusCode::INSUFFICIENT_STORAGE };
+        return Response::builder().status(status).body(Cow::Borrowed(&[][..])).unwrap();
+    }
     match request.uri().path() {
         "/" => page("text/html; charset=utf-8", include_str!("../ui/index.html")),
         "/app.css" => page("text/css; charset=utf-8", include_str!("../ui/app.css")),
@@ -195,15 +207,14 @@ fn serve(app: &App, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> 
             let Some((id, kind)) = path.strip_prefix("/media/").and_then(|p| p.rsplit_once('.')) else { return missing() };
             let mime = match kind {
                 "jpg" => "image/jpeg",
-                "m4a" => "audio/mp4",
                 "preview" => "audio/wav",
-                "made" => "",
+                "made" | "original" => "",
                 "waveform" => "application/octet-stream",
                 _ => return missing(),
             };
             // Only files of known sounds: the id is looked up, never used as a path.
             let Some(data) = app.media(id, kind) else { return missing() };
-            let mime = if kind == "made" { audio::mime(&data) } else { mime };
+            let mime = if mime.is_empty() { audio::mime(&data) } else { mime };
             let range = request.headers().get(header::RANGE).and_then(|r| part(r.to_str().ok()?, data.len()));
             let reply = Response::builder().header(header::CONTENT_TYPE, mime).header(header::ACCEPT_RANGES, "bytes");
             match range {

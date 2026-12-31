@@ -25,8 +25,8 @@ const LARGEST: u64 = 100 << 20;
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Update {
     pub version: String,
-    /// The page that says what is new.
-    pub page: String,
+    /// What is new in it, as Markdown.
+    pub notes: String,
     #[serde(skip)]
     file: String,
     #[serde(skip)]
@@ -91,12 +91,19 @@ impl Source {
         let broken = |what: &str| format!("Synesthesia {version} is out, but {what}. Try again later.");
         let asset = release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == FILE).ok_or_else(|| broken("its program file isn't there yet"))?;
         let hash = text(&asset["digest"]).strip_prefix("sha256:").filter(|h| h.len() == 64).ok_or_else(|| broken("its file can't be checked"))?.to_ascii_lowercase();
-        let (file, page) = (text(&asset["browser_download_url"]), text(&release["html_url"]));
-        if !file.starts_with(&self.home) || !page.starts_with(&self.home) {
+        let file = text(&asset["browser_download_url"]);
+        if !file.starts_with(&self.home) {
             return Err(broken("it is somewhere unexpected"));
         }
-        Ok(Some(Update { file, page, hash, bytes: asset["size"].as_u64().unwrap_or(0), version }))
+        Ok(Some(Update { file, notes: notes(release["body"].as_str().unwrap_or_default()), hash, bytes: asset["size"].as_u64().unwrap_or(0), version }))
     }
+}
+
+/// The part of a release's text that is about what changed. How to download it comes after that,
+/// and that is of no use to somebody who has the program.
+fn notes(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().take_while(|l| !l.trim_start_matches('#').trim().eq_ignore_ascii_case("get it")).take(300).collect();
+    lines.join("\n").trim().chars().take(20_000).collect()
 }
 
 /// `2.10.1` as numbers, because as text it would come before `2.9`.
@@ -183,7 +190,7 @@ mod tests {
 
     fn release(version: &str) -> Value {
         let home = "https://github.com/someone/synesthesia/releases/";
-        json!({ "tag_name": version, "html_url": format!("{home}tag/{version}"), "assets": [
+        json!({ "tag_name": version, "body": "### New\r\n\r\n- **Packs.** For friends.\r\n\r\n### Get it\r\n\r\nDownload it below.", "assets": [
             { "name": "source.zip" },
             { "name": FILE, "size": 3, "digest": format!("sha256:{}", sha256(b"abc")), "browser_download_url": format!("{home}download/{version}/{FILE}") },
         ] })
@@ -204,6 +211,15 @@ mod tests {
         assert!(newer("v2.10.0", "2.9.3") && newer("3", "2.9.3") && newer("2.1.1", "2.1.0"));
         assert!(!newer("v2.1.0", "2.1.0") && !newer("2.0.9", "2.1.0"));
         assert!(source().read(&release("nightly"), "2.1.0").is_err());
+    }
+
+    #[test]
+    fn patch_notes() {
+        let new = |r: &Value| source().read(r, "2.1.0").unwrap().unwrap().notes;
+        let mut r = release("3.0.0");
+        assert_eq!(new(&r), "### New\n\n- **Packs.** For friends.");
+        r["body"] = Value::Null;
+        assert_eq!(new(&r), "");
     }
 
     #[test]
@@ -241,7 +257,6 @@ mod tests {
         assert_eq!(source.check(), Ok(None), "no release yet");
         assert!(source.check().unwrap_err().contains("busy"));
 
-        r["html_url"] = json!(format!("{home}tag"));
         r["assets"][1]["browser_download_url"] = json!(format!("{home}file"));
         let update = source.read(&r, "2.1.0").unwrap().unwrap();
         let folder = std::env::temp_dir().join(format!("synesthesia-update-{}", std::process::id()));

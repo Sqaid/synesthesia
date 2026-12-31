@@ -4,7 +4,7 @@
 
 use crate::{
     audio,
-    deck::{plan, Key, Page, Plan, Play, Put, Spot},
+    deck::{plan, Found, Key, Page, Plan, Play, Put, Spot},
     encode::Format,
     library,
 };
@@ -109,6 +109,23 @@ impl Goxlr {
             return vec![];
         }
         self.status().map(|s| read(&s)).unwrap_or_default()
+    }
+
+    /// What a button plays now. A button has no volume of its own.
+    pub fn sound_on(&self, key: &str) -> Result<Found, String> {
+        const GONE: &str = "That sound isn't on the GoXLR any more.";
+        let [serial, bank, button, sample] = parts(key).ok_or(GONE)?;
+        let status = self.status()?;
+        let now = &status["mixers"][serial]["sampler"]["banks"][bank][button];
+        index_of(now, sample).ok_or(GONE)?;
+        let folder = samples(&status)?;
+        let file = [folder.join(sample), folder.join(FOLDER).join(sample)].into_iter().find(|f| f.is_file()).ok_or("The file of this sound can't be found.")?;
+        let press = match now["function"].as_str() {
+            Some("PlayStop") => 1,
+            Some("Loop") => 3,
+            _ => 2,
+        };
+        Ok(Found { file, title: String::new(), volume: 100, press, was: Value::Null })
     }
 
     pub fn put(&self, device: &str, wish: Option<&Spot>, play: &Play) -> Result<Put, String> {

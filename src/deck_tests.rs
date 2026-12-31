@@ -46,7 +46,7 @@ impl Pretend {
 }
 
 fn play() -> Play<'static> {
-    Play { file: Path::new("new.wav"), title: "new".into(), volume: 50, press: 1, output: String::new(), picture: Picture::Keep }
+    Play { file: Path::new("new.wav"), title: Some("new".into()), volume: 50, press: 1, output: Some(String::new()), picture: Picture::Keep }
 }
 
 impl Tools for Pretend {
@@ -107,6 +107,16 @@ impl Tools for Pretend {
                 Some(i) => { here.1[i]["settings"].as_object_mut().unwrap().extend(a["settings"].as_object().unwrap().clone()); Value::Null }
                 None => return no("not showing"),
             },
+            "action_move" => {
+                if a["layer_id"] != showing { return no("not showing"); }
+                let at = |c: &str, r: &str| here.1.iter().position(|k| k["col"] == a[c] && k["row"] == a[r]);
+                let (Some(from), to) = (at("col", "row"), at("dest_col", "dest_row")) else { return no("no key there") };
+                if let Some(to) = to {
+                    (here.1[to]["col"], here.1[to]["row"]) = (a["col"].clone(), a["row"].clone());
+                }
+                (here.1[from]["col"], here.1[from]["row"]) = (a["dest_col"].clone(), a["dest_row"].clone());
+                json!({ "action": here.1[from], "swapped_with": to.map(|i| here.1[i].clone()) })
+            }
             other => panic!("unexpected {other}"),
         })
     }
@@ -325,10 +335,18 @@ fn a_keyboard_is_not_the_first_choice() {
 
 #[test]
 fn titles_fit_a_key() {
-    assert_eq!(key_title("Metal pipe falling"), "Metal\npipe\nfalling");
-    assert_eq!(key_title("oh no"), "oh no");
-    assert_eq!(key_title("Supercalifragilistic"), "Supercal…");
-    assert_eq!(key_title("a very long name that goes on"), "a very\nlong name\nthat goes");
+    assert_eq!(key_title("Metal pipe falling", None), "Metal\npipe\nfalling");
+    assert_eq!(key_title("oh no", None), "oh no");
+    assert_eq!(key_title("Supercalifragilistic", None), "Supercal…");
+    assert_eq!(key_title("a very long name that goes on", None), "a very\nlong name\nthat goes");
+    // What tells a copy apart is always there.
+    let copy = |base: &str, more: &str| key_title(&format!("{base} {more}"), Some(base));
+    assert_eq!(copy("Air horn", "(fried)"), "Air horn\n(fried)");
+    assert_eq!(copy("a very long name that goes on", "(fried)"), "a very\nlong name\n(fried)");
+    assert_eq!(copy("a very long name that goes on", "(low quality)"), "a very\n(low\nquality)");
+    assert_eq!(copy("a very long name", "2"), "a very\nlong name\n2");
+    assert_eq!(copy("oh no", "2"), "oh no 2");
+    assert_eq!(key_title("Boom", Some("Boom")), "Boom");
 }
 
 #[test]
@@ -338,6 +356,95 @@ fn finds_the_usual_output() {
     let mut seen = HashMap::new();
     count_outputs(&v, &mut seen);
     assert_eq!((seen["mixer"], seen[""]), (2, 1));
+}
+
+#[test]
+fn reads_what_a_key_plays() {
+    let mut t = Pretend::new(&[&[(0, 0, "other")], &[(1, 0, "a")]]);
+    let pages = read_pages(&mut t).unwrap();
+    let found = sound_on(&mut t, &pages, "p1-10").unwrap();
+    assert_eq!(found, Found { file: "a.wav".into(), title: "a".into(), volume: 77, press: 0, was: json!({ "title": "a", "settings": { "path": "a.wav", "volume": 77 } }) });
+    assert_eq!(t.showing, "p0", "the page that was showing shows again");
+    assert!(sound_on(&mut t, &pages, "p0-00").is_err(), "not a sound");
+    assert!(sound_on(&mut t, &pages, "gone").is_err());
+}
+
+#[test]
+fn moving_a_key() {
+    let start = || Pretend::new(&[&[(0, 0, "a"), (1, 0, "b"), (2, 0, "other")], &[(1, 0, "c"), (4, 2, "->")]]);
+    let go = |t: &mut Pretend, key: &str, page: &str, at| {
+        let pages = read_pages(t).unwrap();
+        relocate(t, &pages, key, &Spot { page: page.into(), key: Some(at) }, |_| Some("own.png".into()))
+    };
+    let at = |t: &Pretend, id: &str| t.find(id).map(|k| (number(&k["col"]), number(&k["row"])));
+    let mut t = start();
+    assert_eq!(go(&mut t, "p0-00", "p0", (3, 1)).unwrap(), [], "a key keeps its id on its own page");
+    assert_eq!(t.layout(0), [(1, 0, "sound"), (2, 0, "other"), (3, 1, "sound")]);
+    // Two sounds change places.
+    go(&mut t, "p0-00", "p0", (1, 0)).unwrap();
+    assert_eq!((at(&t, "p0-00"), at(&t, "p0-10")), (Some((1, 0)), Some((3, 1))));
+
+    // To another page, with everything it had.
+    let mut t = start();
+    let new = go(&mut t, "p0-00", "p1", (0, 0)).unwrap();
+    assert_eq!((new.len(), new[0].0.as_str()), (1, "p0-00"));
+    let key = t.find(&new[0].1).unwrap();
+    assert_eq!((&key["title"], &key["settings"], &key["icon"]), (&json!("a"), &json!({ "path": "a.wav", "volume": 77 }), &json!("own.png")));
+    assert_eq!(t.layout(0), [(1, 0, "sound"), (2, 0, "other")]);
+    assert_eq!(t.showing, "p0");
+
+    // Anything but a sound is never replaced, and nothing on another page is.
+    let same = |t: &Pretend| assert_eq!((t.layout(0), t.layout(1)), (start().layout(0), start().layout(1)));
+    for (page, at) in [("p0", (2, 0)), ("p1", (1, 0)), ("p1", (4, 2)), ("gone", (0, 0))] {
+        let mut t = start();
+        assert!(go(&mut t, "p0-00", page, at).is_err());
+        same(&t);
+    }
+    // If the old key can't go, the new one goes again.
+    let mut t = start();
+    t.fail = Some(("action_delete", 0));
+    assert!(go(&mut t, "p0-00", "p1", (0, 0)).is_err());
+    same(&t);
+}
+
+#[test]
+fn undoing_a_change_to_a_key() {
+    let mut t = Pretend::new(&[&[(0, 0, "a")], &[(1, 0, "b")]]);
+    let pages = read_pages(&mut t).unwrap();
+    let was = sound_on(&mut t, &pages, "p1-10").unwrap().was;
+    change(&mut t, &pages, "p1-10", &play()).unwrap();
+    assert_eq!(t.find("p1-10").unwrap()["title"], "new");
+    restore(&mut t, &pages, "p1-10", &was).unwrap();
+    let key = t.find("p1-10").unwrap();
+    assert_eq!((&key["title"], &key["settings"]["path"], &key["settings"]["volume"]), (&json!("b"), &json!("b.wav"), &json!(77)));
+    assert_eq!(t.showing, "p0");
+}
+
+#[test]
+fn undoing_that_a_key_was_taken_off() {
+    let mut t = Pretend::new(&[&[(0, 0, "a")], &[(1, 0, "b"), (2, 0, "other")]]);
+    let pages = read_pages(&mut t).unwrap();
+    let old = take(&mut t, &pages, "p1-10", |_| Some("own.png".into())).unwrap().unwrap();
+    assert_eq!(t.layout(1), [(2, 0, "other")]);
+    let pages = read_pages(&mut t).unwrap();
+    let new = put_back(&mut t, &pages, &old).unwrap();
+    let key = t.find(&new).unwrap();
+    assert_eq!((&key["title"], &key["settings"]["volume"], &key["icon"]), (&json!("b"), &json!(77), &json!("own.png")));
+    assert_eq!((t.layout(1), t.showing.as_str()), (vec![(1, 0, "sound"), (2, 0, "other")], "p0"));
+    // Not over something that is there by now.
+    let pages = read_pages(&mut t).unwrap();
+    assert!(put_back(&mut t, &pages, &old).is_err());
+    assert!(take(&mut t, &pages, "gone", |_| None).unwrap().is_none());
+    assert!(take(&mut t, &pages, "p1-20", |_| None).unwrap().is_none(), "not one of our kinds");
+}
+
+#[test]
+fn what_stays_the_way_it_is() {
+    let mut t = Pretend::new(&[&[(0, 0, "a")]]);
+    let pages = read_pages(&mut t).unwrap();
+    change(&mut t, &pages, "p0-00", &Play { title: None, output: None, ..play() }).unwrap();
+    let key = t.find("p0-00").unwrap();
+    assert_eq!((&key["title"], &key["settings"]["volume"], &key["settings"]["outputType"]), (&json!("a"), &json!(50), &Value::Null));
 }
 
 /// Only reads. Needs the Stream Deck app: `cargo test -- --ignored`
@@ -372,7 +479,7 @@ fn real_new_pages() {
         // Whatever happens in here, the profile is deleted below.
         let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), Fault> {
             let mine = |t: &mut Link| Ok::<_, Fault>(read_pages(t)?.into_iter().filter(|p| p.profile == profile).collect::<Vec<_>>());
-            let play = |n: usize| Play { file: Path::new(r"C:\Windows\Media\ding.wav"), title: format!("test {n}"), volume: 10 + n as u8, press: 1, output: String::new(), picture: Picture::Keep };
+            let play = |n: usize| Play { file: Path::new(r"C:\Windows\Media\ding.wav"), title: Some(format!("test {n}")), volume: 10 + n as u8, press: 1, output: Some(String::new()), picture: Picture::Keep };
             for n in 0..all * 2 - 2 {
                 let pages = mine(t)?;
                 let plan = plan(&pages, None).map_err(Fault::Refused)?;

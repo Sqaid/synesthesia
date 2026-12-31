@@ -12,10 +12,14 @@ window.synesthesia = {
     if (name === 'link') gotLink(data)
     if (name === 'problem') note(data, true)
     if (name === 'update') { update = data; showUpdate() }
+    if (name === 'packing') packing?.(data)
     if (name === 'updating') sayUpdate(`Downloading ${Math.round(data * 100)}%`)
   },
 }
+let lastUndo = null // undoes the last change, until something else changes
+const CHANGES = ['edit', 'copy', 'put', 'take_off', 'delete', 'move', 'new_page', 'add', 'import', 'undo', 'unpack']
 function call(cmd, args = {}) {
+  if (CHANGES.includes(cmd)) lastUndo = null
   return new Promise((done, fail) => {
     waiting.set(++asked, { done, fail })
     window.ipc.postMessage(JSON.stringify({ id: asked, cmd, args }))
@@ -51,6 +55,12 @@ const ICONS = {
   cut: 'M4 6a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0M4 18a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0M8.500 7.700L20 16.500M8.500 16.300L20 7.500',
   note: 'M9 17.500V6l10-2v11.500M4 17.500a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0M14 15.500a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0',
   keys: 'M4 4.500h4.500V9H4zM9.800 4.500h4.500V9H9.800zM15.600 4.500h4.500V9h-4.500zM4 15h4.500v4.500H4zM9.800 15h4.500v4.500H9.800zM15.600 15h4.500v4.500h-4.500z', info: 'M3.500 12a8.500 8.500 0 1 0 17 0a8.500 8.500 0 1 0-17 0M12 11v5M12 8h.01',
+  speed: 'M4 17.500a8.500 8.500 0 1 1 16 0M12 16l4-6.500', pitch: 'M9 18.500a2.500 2.500 0 1 1-2.500-2.500H9V4.500M17 19.500v-15M13.500 8L17 4.500 20.500 8',
+  fade: 'M3 19L10 6h4l7 13z', boost: 'M4 9.500v5h3.500L12 19V5L7.500 9.500zM15.500 12h6M18.500 9v6', undo: 'M8.500 5L4 9.500 8.500 14M4 9.500h10a5.500 5.500 0 0 1 0 11h-3',
+  select: 'M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M8.500 12.200l2.500 2.500 4.500-5', check: 'M6 12.500l4 4 8-9',
+  pack: 'M4 8l8-4 8 4v8.500l-8 4-8-4zM4 8l8 4 8-4M12 12v8.500', backup: 'M5 4.500h11l3.500 3.500v11.500H5zM8.500 4.500v4.500h6V4.500M8.500 19.500v-6h7.500v6', restore: 'M4.500 12a7.500 7.500 0 1 0 2.500-5.600M4.500 4.500v4.500H9M12 8v4.500l3 2',
+  filter: 'M4 6.500h16M7 12h10M10 17.500h4',
+  import: 'M12 15V4M7.500 8.500L12 4l4.500 4.500M5 13v6.500h14V13', copy: 'M8.500 8.500h11v11h-11zM15.500 8.500v-4h-11v11h4',
   bug: 'M8 13a4 5 0 1 0 8 0a4 5 0 1 0-8 0M9.500 8.300a2.500 2.500 0 0 1 5 0M12 10.500V18M8 12.500H4.500M19.500 12.500H16M8.700 16L6 18.500M15.300 16L18 18.500M8.900 9.800L6 7M15.100 9.800L18 7',
   link: 'M14 5h5v5M19 5l-8 8M16 14v5H5V8h5', update: 'M12 4v11M7.500 10.500L12 15l4.500-4.500M5 19.500h14', next: 'M5 12h14M13 6l6 6l-6 6', newpage: 'M13 4.500H6.500v15h11V9zM13 4.500V9h4.500M12 11.500v5M9.500 14h5', keyboard: 'M3.500 7h17v10.500h-17zM7 10.500h.01M10.500 10.500h.01M14 10.500h.01M17 10.500h.01M8.500 14h7', window: 'M4 5h16v14H4zM4 9.500h16',
 }
@@ -85,23 +95,24 @@ function seconds(text) {
   return parts.reduce((a, p) => a * 60 + +p, 0)
 }
 let noteTimer
-function note(text, bad = false) {
-  $('note').textContent = text
+function note(text, bad = false, undo = null) {
+  lastUndo = undo ?? lastUndo
+  $('note').replaceChildren(text, undo ? h('button', { className: 'undo', title: 'Ctrl+Z does this too', onclick: () => (lastUndo === undo ? undoLast() : ($('note').hidden = true)) }, icon('undo', 16), 'Undo') : '')
   $('note').className = bad ? 'note bad' : 'note'
   $('note').hidden = false
   // Shown again, so it is in front of a dialog that was opened in the meantime.
   if ($('note').matches(':popover-open')) $('note').hidePopover()
   $('note').showPopover()
   clearTimeout(noteTimer)
-  noteTimer = setTimeout(() => ($('note').hidden = true), Math.max(3500, text.length * 70))
+  noteTimer = setTimeout(() => ($('note').hidden = true), Math.max(undo ? 9000 : 3500, text.length * 70))
 }
 /** Runs something that may fail, and says so if it does. */
 async function attempt(work) { try { return await work() } catch (e) { note(e.message, true) } }
 
-function slider(value, label, change, done) {
+function slider(value, label, change, done, { min = 0, max = 100, step = 1, text = (v) => v + '%' } = {}) {
   const shown = h('b')
-  const input = h('input', { type: 'range', min: 0, max: 100, step: 1, value, 'aria-label': label })
-  const show = () => { shown.textContent = input.value + '%'; input.style.setProperty('--p', input.value + '%') }
+  const input = h('input', { type: 'range', min, max, step, value, 'aria-label': label })
+  const show = () => { shown.textContent = text(+input.value); input.setAttribute('aria-valuetext', shown.textContent); input.style.setProperty('--p', ((input.value - min) / (max - min)) * 100 + '%') }
   input.oninput = () => { show(); change?.(+input.value) }
   input.onchange = () => done?.(+input.value)
   show()
@@ -137,10 +148,10 @@ function loadDeck() {
 // ---- Full or Lite ----
 /** Lite only downloads and edits. app.rs leaves every device alone then, so nothing about them is shown. */
 const lite = () => config?.lite === true
+function showChecks() { $('thumbnail').checked = config.thumbnail; $('normalize').checked = config.normalize; $('format').replaceChildren(...formatOptions(config.format)) }
 function showEdition() {
   document.body.classList.toggle('lite', lite())
   $('brand').lastChild.textContent = lite() ? 'Synesthesia Lite' : 'Synesthesia'
-  $('add').querySelector('h2').textContent = lite() ? 'Paste a YouTube link to download its sound' : 'Paste a YouTube link to put its sound on a key'
 }
 async function changeEdition(to) {
   config = await call('edition', { lite: to })
@@ -183,6 +194,11 @@ function explain(plan, p, what = 'the next sound') {
 const several = (list) => new Set(list).size > 1
 function pageName(p) { return several(pages.filter((x) => x.device === p.device).map((x) => x.profile)) ? `${p.profile_name}, ${p.name}` : p.name }
 const keyNumber = (p, [c, r]) => r * p.cols + c + 1
+/** Where to put a sound to have it on the same key again. */
+function goalOf(s) {
+  for (const p of pages) { const k = p.keys.find((k) => k.id === s.key); if (k) return { device: p.device, spot: { page: p.id, key: [k.col, k.row] }, may_move: false, trigger: null } }
+  return null
+}
 /** Where a sound's key is right now, even if it was moved in Stream Deck. */
 function placeOf(s) {
   for (const p of pages) { const k = s.key && p.keys.find((k) => k.id === s.key && k.sound); if (k) return `${p.name}, key ${keyNumber(p, [k.col, k.row])}` }
@@ -192,8 +208,7 @@ function placeOf(s) {
 function showDeck() {
   if (lite()) {
     $('where').textContent = 'It is saved in your sounds folder. You can trim and change it any time.'
-    $('go').disabled = false
-    return $('go').replaceChildren(icon('update'), 'Download')
+    return
   }
   const b = board(), ok = !b.problem && !b.missing, spot = picked && here().find((x) => x.id === picked.page)
   if (picked && ok && (!spot || spot.keys.some((k) => same([k.col, k.row], picked.key)))) picked = null
@@ -208,8 +223,6 @@ function showDeck() {
   $('page').replaceChildren(...list.map((x) => h('option', { value: x.id, selected: x === p }, pageName(x))))
   $('newpage').hidden = !p || p.fixed
   $('newpage').onclick = () => newPage(p)
-  $('go').disabled = plan?.kind === 'full' || !!b.missing
-  $('go').replaceChildren(icon('plus'), own() ? (trigger ? `Add with ${trigger.label}` : 'Add without a shortcut') : plan?.kind === 'new_page' ? 'Add on a new page' : ok ? `Add to ${app() ? b.name : b.kind === 'goxlr' ? 'GoXLR' : 'Stream Deck'}` : 'Add sound')
   $('keys').style.gridTemplateColumns = p ? `repeat(${p.cols}, minmax(0, 1fr))` : '1fr'
   if (own()) return showOwn(b)
   if (app()) return showApp(b)
@@ -218,16 +231,23 @@ function showDeck() {
     $('where').textContent = ok ? '' : 'You can already add sounds, and put them on a key later.'
     return
   }
-  $('where').textContent = explain(plan, p)
-  const key = pages[plan.page] === p ? plan.key : null, turn = pages[plan.after] === p ? plan.arrow : null
+  // Without a chosen key it is only kept, so it can be edited before it goes on one.
+  $('where').textContent = picked ? explain(plan, p) : `It is saved in your sounds, so you can edit it first.${firstFree(p) ? ' To put it straight on a key, click a free one.' : ''}`
+  const key = picked?.page === p.id ? picked.key : null
   const cells = []
   for (let r = 0; r < p.rows; r++) for (let c = 0; c < p.cols; c++) {
-    const k = p.keys.find((k) => k.col === c && k.row === r), turns = same([c, r], turn)
+    const k = p.keys.find((k) => k.col === c && k.row === r)
     const style = `--c:${COLORS[p.cols > 1 ? Math.round((c * 4) / (p.cols - 1)) : 2]}`
-    if (k) cells.push(h('div', { className: `key${k.sound ? ' sound' : ''}${turns ? ' turn' : ''}`, style, title: turns ? `${k.label} moves to the new page` : k.label }, h('span', {}, k.label), turns && h('i', {}, 'Moves')))
-    else {
+    const spot = { 'data-page': p.id, 'data-at': `${c},${r}` }
+    if (k) {
+      // A sound can be opened and moved, whoever made it. The key for the YouTube link can only be moved.
+      const moves = k.sound || k.id === config.link_deck, name = k.label.replace(/\s+/g, ' ')
+      cells.push(h(k.sound ? 'button' : 'div', { ...spot, 'data-sound': k.sound, className: `key${k.sound ? ' sound' : ''}${moves ? ' moves' : ''}`, style,
+        title: k.sound ? `${name}\nClick to edit it, or drag it to another key` : moves ? `${name}\nDrag it to another key` : k.label,
+        onclick: k.sound && (() => openKey(k)), onpointerdown: moves && ((e) => grab(e, { key: k, page: p, name })) }, h('span', {}, k.label)))
+    } else {
       const on = same([c, r], key)
-      cells.push(h('button', { type: 'button', className: turns ? 'key turn' : 'key', style, 'aria-pressed': String(!!on), 'aria-label': `Key ${keyNumber(p, [c, r])}, free${turns ? ', kept for the arrow to a new page' : ''}`, onclick: () => { picked = { page: p.id, key: [c, r] }; viewed = null; showDeck() } }, turns ? h('i', {}, icon('next', 14), 'Arrow') : on ? 'Next' : 'Free'))
+      cells.push(h('button', { ...spot, 'data-free': true, type: 'button', className: 'key', style, 'aria-pressed': String(!!on), 'aria-label': `Key ${keyNumber(p, [c, r])}, free`, title: on ? 'The next sound goes here. Click again to not use it' : 'Click to put the next sound here', onclick: () => { picked = on ? null : { page: p.id, key: [c, r] }; viewed = p.id; showDeck() } }, on ? 'Next' : 'Free'))
     }
   }
   $('keys').replaceChildren(...cells)
@@ -246,7 +266,7 @@ function newPage(p) {
       if (r.moved) await loadState() // the sound that moved has a new key
       await loadDeck()
       const now = pages.find((x) => x.id === r.page)
-      note(`${now ? pageName(now) : 'The new page'} is ready, and the next sound goes there.${r.warning ? ' ' + r.warning : ''}`, !!r.warning)
+      note(`${now ? pageName(now) : 'The new page'} is ready.${r.warning ? ' ' + r.warning : ''}`, !!r.warning)
     } finally { $('newpage').disabled = false }
   })
   const moving = p.keys.find((k) => k.id === plan.moves)
@@ -355,42 +375,212 @@ function showOwn(b) {
 function showApp(b) {
   const other = b.id === 'app|other'
   const choose = other && h('button', { type: 'button', onclick: () => attempt(() => pickProgram(true)) }, icon('folder', 16), b.missing ? 'Choose its program' : 'Choose another program')
-  const steps = [`Add a sound here. ${b.missing ? 'Your soundboard' : b.name} opens, and the sound is copied.`, 'Press the button to add a sound there.', 'In the window where you choose a file, press Ctrl+V and then Enter.']
+  const steps = ['Download a sound, then click it to edit it.', `Press Add to ${b.missing ? 'your soundboard' : b.name}. It opens, and the sound is copied.`, 'Add a sound there. In the window where you choose a file, press Ctrl+V and then Enter.']
   $('keys').replaceChildren(h('div', { className: 'own' }, ...(b.direct
-    ? [h('p', {}, `New sounds show up in ${b.name} by themselves.`), h('p', { className: 'soft' }, `This needs the full version of ${b.name}. The trial doesn’t take sounds from other programs.`)]
+    ? [h('p', {}, `Click one of your sounds and press Add to ${b.name}. It shows up there by itself.`), h('p', { className: 'soft' }, `This needs the full version of ${b.name}. The trial doesn’t take sounds from other programs.`)]
     : [h('ol', {}, steps.map((s) => h('li', {}, s))), h('p', { className: 'soft' }, 'If you trim a sound later, add it there again.')]), choose))
-  $('where').textContent = b.missing ? 'Choose your soundboard first.' : b.direct ? `The next sound goes into ${b.name}.` : `The next sound is copied, so you can paste it into ${b.name}.`
+  $('where').textContent = `It is saved in your sounds, so you can edit it first.${b.missing ? '' : ` Click it there to add it to ${b.name}.`}`
 }
 
 // ---- adding ----
-async function add(trim) {
+async function add() {
   const link = $('link').value.trim()
   if (!link) { note('Paste a YouTube link first.'); return $('link').focus() }
   const job = { id: crypto.randomUUID(), title: '', step: 'find', part: 0 }
-  const to = goal(), name = board().name, paste = app() && !board().direct
-  $('link').value = ''; picked = viewed = null
-  if (!trim) trigger = chooser = null
+  // It only goes somewhere right away if a key or shortcut was chosen for it.
+  const to = picked || (own() && trigger) ? goal() : null, name = board().name
+  $('link').value = ''; picked = viewed = trigger = chooser = null
   jobs.unshift(job); showGrid(); showDeck()
   try {
-    const r = await call('add', { job: job.id, link, trim, goal: to })
+    const r = await call('add', { job: job.id, link, goal: to })
     jobs = jobs.filter((j) => j !== job); sounds.unshift(r.sound)
     if (r.moved) await loadState() // the sound that moved has a new key
-    showGrid()
-    if (r.trim && !document.querySelector('dialog[open]')) { edit(r.sound, to.trigger); if (!trim) note('This video is long, so choose the part you want.') }
+    reveal(r.sound)
+    if (r.trim && !document.querySelector('dialog[open]')) { picked ??= to?.spot ?? null; edit(r.sound, to?.trigger); note('This video is long, so choose the part you want.') }
     else if (r.problem) note(`“${r.sound.name}” is saved, but not on a key yet. ${r.problem}`, true)
     await loadDeck()
-    if (!r.trim && !r.problem) placed(r, name, paste)
+    if (r.trim || r.problem) return
+    if (to || lite()) placed(r, name)
+    else note(`“${r.sound.name}” is in your sounds. Click it to edit it${canDrag() ? ', or drag it onto a key' : ''}.`)
   } catch (e) {
     jobs = jobs.filter((j) => j !== job); showGrid()
     if (e.message !== 'Cancelled') { note(e.message, true); if (!$('link').value) $('link').value = link }
   }
 }
-function placed({ sound, warning }, name, paste) {
+// ---- files from this PC ----
+const KINDS = /\.(mp3|wav|flac|m4a|aac|oga|ogg|mp4|m4v|m4b|mov)$/i
+/** Hands a dropped file over in pieces, because a page never gets to know where a file is. */
+async function send(file) {
+  const id = `${crypto.randomUUID()}.${file.name.split('.').pop().toLowerCase()}`, piece = 8e6
+  for (let at = 0; at < file.size; at += piece) {
+    const r = await fetch(`/upload/${id}`, { method: 'POST', body: await file.slice(at, at + piece).arrayBuffer() })
+    if (!r.ok) throw new Error('The file can’t be read. Your disk may be full.')
+  }
+  return id
+}
+/** Adds files, given as { name, path } or { name, file }. The first one can go straight to a key. */
+async function takeIn(files, spot = null) {
+  const packs = files.filter((f) => /\.zip$/i.test(f.name)), pack = packs[0]
+  if (pack) {
+    if (files.length > 1) return note('Open a pack or a backup on its own, without other files.')
+    view('sounds')
+    return openPack(pack.path ? { path: pack.path } : { upload: await send(pack.file) })
+  }
+  const good = files.filter((f) => KINDS.test(f.name)), problems = []
+  if (!good.length) return note('Synesthesia opens MP3, WAV, FLAC, M4A, AAC, OGG and MP4 files, and its own sound packs.', true)
+  if (good.length < files.length) problems.push('Some files aren’t sounds, so they were left out.')
+  const waiting = good.map((f) => ({ id: crypto.randomUUID(), title: f.name, step: 'read', part: 0, stays: true }))
+  jobs.unshift(...waiting); view('sounds'); showGrid()
+  let last = null, count = 0
+  for (const [i, f] of good.entries()) {
+    try {
+      const goal = spot && !i ? { device: board().id, spot, may_move: false, trigger: null } : null
+      const r = await call('import', { ...(f.path ? { path: f.path } : { upload: await send(f.file) }), name: f.name, goal })
+      sounds.unshift(r.sound); last = { ...r, goal }; count++
+      if (r.problem) problems.push(r.problem)
+    } catch (e) { problems.push(e.message) }
+    jobs = jobs.filter((x) => x !== waiting[i]); showGrid()
+  }
+  if (last) reveal(last.sound)
+  if (last?.goal) await loadDeck()
+  if (last?.goal && last.trim) picked = spot // it goes there once a part is chosen
+  if (problems.length) note(problems.join(' '), true)
+  else if (last?.goal && !last.trim && count === 1) placed(last, board().name)
+  else if (count > 1) note(`${count} sounds are added.${canDrag() ? ' Drag one onto a key to put it there.' : ''}`)
+  // A single one is opened right away, unless it is on its key already.
+  if (count === 1 && (!last.goal || last.trim) && !document.querySelector('dialog[open]')) edit(last.sound)
+}
+$('import').onclick = () => attempt(async () => {
+  const paths = await call('pick_sounds')
+  if (paths.length) await takeIn(paths.map((path) => ({ name: path.split('\\').pop(), path })))
+})
+
+// ---- dragging ----
+/** What is being dragged: a key as { key, page }, or a sound of the library as { sound }. */
+let drag = null
+let dropped = 0 // when it was let go, because that isn’t a click too
+const canDrag = () => !lite() && !own() && !app() && !board().problem && here().length > 0
+function grab(e, what) {
+  if (e.button || drag || !canDrag() || document.querySelector('dialog[open]')) return
+  drag = { ...what, pointer: e.pointerId, from: [e.clientX, e.clientY], x: e.clientX, y: e.clientY, ghost: null, over: null, page_since: 0 }
+}
+function letGo() {
+  if (!drag) return
+  drag.ghost?.remove(); drag.over?.classList.remove('over')
+  document.body.classList.remove('dragging')
+  drag = null
+}
+/** Whether this can be dropped on a key. A key swaps with another sound on its page, and nothing else is ever replaced. */
+function takes(cell) {
+  if (!cell) return false
+  if (cell.dataset.free !== undefined) return true
+  return !!drag.key && cell.dataset.sound !== undefined && cell.dataset.page === drag.page.id && !drag.page.fixed && cell.dataset.at !== `${drag.key.col},${drag.key.row}`
+}
+/** Finds the key that is under it now. */
+function aim() {
+  drag.ghost.style.transform = `translate(${Math.min(drag.x + 14, innerWidth - drag.ghost.offsetWidth - 8)}px, ${drag.y + 12}px)`
+  const under = document.elementFromPoint(drag.x, drag.y), cell = under?.closest('[data-at]') ?? null
+  const over = takes(cell) ? cell : null
+  if (over !== drag.over) { drag.over?.classList.remove('over'); over?.classList.add('over'); drag.over = over }
+  return under
+}
+function carry(now) {
+  if (!drag?.ghost) return
+  const under = aim()
+  // Held over the list of pages, it goes on to the next page.
+  if (under?.closest('#page')) {
+    drag.page_since ||= now
+    if (now - drag.page_since > 650) {
+      const all = [...$('page').options].map((o) => o.value)
+      viewed = all[(all.indexOf($('page').value) + 1) % all.length]; drag.page_since = now; showDeck()
+    }
+  } else drag.page_since = 0
+  // The keys can be out of view when a sound comes from further down.
+  const list = $('sounds'), box = list.getBoundingClientRect()
+  if (drag.y < box.top + 60) list.scrollTop -= 14
+  else if (drag.y > box.bottom - 40) list.scrollTop += 14
+  requestAnimationFrame(carry)
+}
+addEventListener('pointermove', (e) => {
+  if (e.pointerId !== drag?.pointer) return
+  drag.x = e.clientX; drag.y = e.clientY
+  if (drag.ghost || Math.hypot(drag.x - drag.from[0], drag.y - drag.from[1]) < 6) return
+  drag.ghost = h('div', { className: 'ghost' }, icon('note', 16), drag.name)
+  document.body.append(drag.ghost); document.body.classList.add('dragging')
+  document.body.setPointerCapture(e.pointerId) // the key itself may be drawn again meanwhile
+  requestAnimationFrame(carry)
+})
+addEventListener('pointerup', (e) => {
+  if (e.pointerId !== drag?.pointer) return
+  if (drag.ghost) { drag.x = e.clientX; drag.y = e.clientY; aim() }
+  const { ghost, over, key, sound, page } = drag
+  letGo()
+  if (!ghost) return
+  dropped = performance.now()
+  if (!over) return
+  const spot = { page: over.dataset.page, key: over.dataset.at.split(',').map(Number) }
+  busyKeys(() => (key ? moveKey(key, spot, { page: page.id, key: [key.col, key.row] }) : dropSound(sound, spot)))
+})
+addEventListener('pointercancel', letGo)
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && drag) letGo() })
+addEventListener('click', (e) => { if (performance.now() - dropped < 250) { e.preventDefault(); e.stopImmediatePropagation() } }, true)
+document.addEventListener('dragstart', (e) => { if (!e.target.matches?.('input')) e.preventDefault() })
+
+let changing = false
+/** One change at a time, because the keys look different after it. */
+async function busyKeys(work) {
+  if (changing) return
+  changing = true; $('keys').classList.add('busy')
+  try { await attempt(work) } finally { changing = false; $('keys').classList.remove('busy') }
+}
+const nameOfSpot = (spot) => { const p = pages.find((x) => x.id === spot.page); return p ? `${pageName(p)}, key ${keyNumber(p, spot.key)}` : 'its new key' }
+async function moveKey(key, spot, from) {
+  await call('move', { id: key.id, spot })
+  picked = null
+  await loadState(); await loadDeck()
+  // On another page it is a new key.
+  const now = pages.find((p) => p.id === spot.page)?.keys.find((k) => same([k.col, k.row], spot.key))
+  note(`${labelOf(key)} is on ${nameOfSpot(spot)} now.`, false, now && (() => call('move', { id: now.id, spot: from })))
+}
+/** Undoes the last change to a key or a sound. */
+function undoLast() {
+  const work = lastUndo
+  if (!work || document.querySelector('dialog[open]')) return
+  lastUndo = null; stopSound()
+  busyKeys(async () => { await work(); picked = null; await loadState(); await loadDeck(); note('Undone.') })
+}
+addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !e.target.matches?.('input[type=text]') && lastUndo) { e.preventDefault(); undoLast() } })
+/** A sound that is on a key already gets a copy for the other key, so each can be edited on its own. */
+async function dropSound(s, spot) {
+  const again = placeOf(s)
+  if (again) s = await call('copy', { ...fieldsOf(s), ...copyName(s, s), stays: false })
+  try {
+    const r = await call('put', { id: s.id, goal: { device: board().id, spot, may_move: false, trigger: null } })
+    if (again) sounds.unshift(r.sound); else swap(r.sound)
+    picked = null
+    await loadDeck()
+    const back = () => call(again ? 'delete' : 'take_off', { id: s.id })
+    note(again ? `“${s.name}” is on ${nameOfSpot(spot)}. You can edit each key on its own.` : `“${s.name}” is on ${nameOfSpot(spot)}.${r.warning ? ' ' + r.warning : ''}`, false, back)
+  } catch (e) { if (again) await call('discard', { id: s.id }); throw e }
+}
+/** Opens the sound of a key. One that was made in the Stream Deck app is only kept if it is saved. */
+function openKey(k) {
+  const s = sounds.find((x) => x.key === k.id)
+  if (s) return edit(s)
+  busyKeys(async () => {
+    const found = await call('adopt', { id: k.id })
+    if (document.querySelector('dialog[open]')) return call('discard', { id: found.id })
+    sounds.unshift(found)
+    edit(found, null, true)
+  })
+}
+
+function placed({ sound, warning }, name, paste, undo = null) {
   if (lite()) return note(`“${sound.name}” is saved in your sounds folder.`)
   if (paste) return note(`“${sound.name}” is copied. In ${name}, add a sound, then press Ctrl+V and Enter.`)
   if (sound.given === name) return note(`“${sound.name}” is in ${name}.`)
   const at = placeOf(sound), says = at ? `is on ${name}: ${at}` : sound.trigger ? `plays when you press ${sound.trigger.label}` : 'is in your sounds'
-  note(`“${sound.name}” ${says}.${warning ? ' ' + warning : ''}`, !!warning)
+  note(`“${sound.name}” ${says}.${warning ? ' ' + warning : ''}`, !!warning, undo)
 }
 function progress(p) {
   const job = jobs.find((j) => j.id === p.job)
@@ -399,23 +589,42 @@ function progress(p) {
   const cell = document.querySelector(`[data-job="${job.id}"]`)
   if (cell) fillJob(cell, job)
 }
-const STEPS = { find: 'Looking up the video', download: 'Downloading', save: 'Saving' }
+const STEPS = { read: 'Reading the file', find: 'Looking up the video', download: 'Downloading', save: 'Saving' }
 function fillJob(cell, job) {
   cell.querySelector('.name').textContent = job.title || 'YouTube link'
   cell.querySelector('.soft').textContent = STEPS[job.step] + (job.step === 'download' ? `, ${Math.round(job.part * 100)}%` : '')
   cell.querySelector('.bar i').style.width = job.part * 100 + '%'
 }
-$('add').onsubmit = (e) => { e.preventDefault(); add(false) }
-$('trim').onclick = () => add(true)
+$('add').onsubmit = (e) => { e.preventDefault(); add() }
 
 // A link can also be pasted anywhere, or dragged in from the browser.
 document.addEventListener('paste', (e) => {
   if (e.target.matches('input') || document.querySelector('dialog[open]')) return
   $('link').value = e.clipboardData.getData('text').trim(); view('sounds'); $('link').focus()
 })
-document.addEventListener('dragover', (e) => e.preventDefault())
+let hovered = null // the key under a file
+function hover(cell, files) {
+  if (cell !== hovered) { hovered?.classList.remove('over'); cell?.classList.add('over'); hovered = cell }
+  $('drop').hidden = !files
+  document.body.classList.toggle('filing', files)
+}
+const keyUnder = (e) => (canDrag() && e.target.closest?.('[data-free]')) || null
+document.addEventListener('dragover', (e) => {
+  e.preventDefault()
+  if (!e.dataTransfer.types.includes('Files') || document.querySelector('dialog[open]')) return
+  $('drop').textContent = canDrag() ? 'Drop it on a free key, or anywhere else to edit it first' : 'Drop it here to add it'
+  hover(keyUnder(e), true)
+})
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) hover(null, false) })
 document.addEventListener('drop', (e) => {
   e.preventDefault()
+  const cell = keyUnder(e), files = [...e.dataTransfer.files]
+  hover(null, false)
+  if (files.length && !e.dataTransfer.types.includes('text/uri-list')) {
+    if (document.querySelector('dialog[open]')) return note('Close this first, then drop the file again.')
+    const spot = cell && { page: cell.dataset.page, key: cell.dataset.at.split(',').map(Number) }
+    return void attempt(() => takeIn(files.map((file) => ({ name: file.name, file })), spot))
+  }
   const text = (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text')).split('\n')[0].trim()
   if (text && !document.querySelector('dialog[open]')) { $('link').value = text; view('sounds'); $('link').focus() }
 })
@@ -457,23 +666,38 @@ function boom() {
 }
 // Effects can’t be done here, so then the file that Synesthesia made is played. It begins at `start`.
 const EFFECTS = ['fry', 'nuke', 'low', 'pops']
-const hasEffects = (s) => EFFECTS.some((e) => s[e])
-const madeUrl = (s) => (hasEffects(s) ? `/media/${s.id}.made?${[formatOf(s), s.start, s.end, s.normalize, ...EFFECTS.map((e) => s[e])].join('-')}` : null)
-function playSound(s, { from = s.start, start = s.start, end = s.end, volume = s.volume, gain = s.gain, made = madeUrl(s), tick = () => {}, over = () => {} } = {}) {
+/** The effects with a number, and the number that changes nothing. */
+const PLAIN = { speed: 1, pitch: 0, fade_in: 0, fade_out: 0, boost: 0 }
+const mixOf = (s) => Object.fromEntries(Object.keys(PLAIN).map((k) => [k, s[k]]))
+const hasEffects = (s) => EFFECTS.some((e) => s[e]) || Object.keys(PLAIN).some((k) => s[k] !== PLAIN[k])
+/** What was done to a sound, in a few words. */
+const doneTo = (s) => [s.fry && 'fried', s.nuke && 'nuked', s.low && 'low quality', s.speed < 1 && 'slowed', s.speed > 1 && 'sped up', s.pitch > 0 && 'high', s.pitch < 0 && 'deep', s.boost > 0 && 'loud'].filter(Boolean)
+/** A name that tells a sound apart from `others`, like “Air horn (fried)” or “Air horn 2”. */
+function nameFor(base, s, others) {
+  const taken = new Set(others.map((x) => x.name.toLowerCase())), done = doneTo(s).slice(0, 2)
+  for (let n = 1; ; n++) {
+    const more = (done.length ? ` (${done.join(', ')})` : '') + (n > 1 ? ` ${n}` : ''), short = base.slice(0, 60 - more.length).trim()
+    if (!taken.has((short + more).toLowerCase())) return { name: short + more, base: short }
+  }
+}
+/** The name for a copy of `s` with the effects of `as`. */
+const copyName = (s, as) => nameFor(s.base ?? s.name, as, sounds)
+const madeUrl = (s) => (hasEffects(s) ? `/media/${s.id}.made?${[formatOf(s), s.start, s.end, s.normalize, ...EFFECTS.map((e) => s[e]), s.amount, s.fry_amount, ...Object.values(mixOf(s))].join('-')}` : null)
+function playSound(s, { from = s.start, start = s.start, end = s.end, volume = s.volume, gain = s.gain, made = madeUrl(s), speed = s.speed, tick = () => {}, over = () => {} } = {}) {
   stopSound()
   const me = (playing = { id: s.id, start, end, tick, over, made })
-  const url = made ?? `/media/${s.id}.m4a`, begin = made ? start : 0
+  const url = made ?? `/media/${s.id}.original`, begin = made ? start : 0, pace = made ? speed : 1 // times are those of the original
   if (!audio.src.endsWith(url)) audio.src = url
   audio.volume = volume / 100
   setGain(gain)
-  audio.currentTime = from - begin
+  audio.currentTime = (from - begin) / pace
   document.body.classList.add('playing')
   audio.play().catch((e) => { if (playing === me) { stopSound(); if (e.name !== 'AbortError') note('This sound can’t be played. Its original file may be missing.', true) } })
   let times = null, seen = from - 0.1, was = from
   findBooms(s).then((t) => (times = t))
   const step = () => {
     if (playing !== me) return
-    const now = begin + audio.currentTime
+    const now = begin + audio.currentTime * pace
     if (now < was || now - was > 0.5) seen = now - 0.1 // it skipped to somewhere else
     was = now
     if (times) { for (const t of times) if (t > seen && t <= now && now - t < 1.5) boom(); seen = Math.max(seen, now) }
@@ -484,44 +708,197 @@ function playSound(s, { from = s.start, start = s.start, end = s.end, volume = s
   requestAnimationFrame(step)
 }
 
+// ---- the order and the filters ----
+const KB = 1024, MB = KB * KB
+const sizeOf = (n) => (n < MB ? `${Math.max(1, Math.round(n / KB))} KB` : `${(n / MB).toFixed(1)} MB`)
+const lasts = (s) => (s.end - s.start) / s.speed
+/** Whether it was added today, or on one of the days before it. */
+const within = (days) => (s) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - days + 1); return s.created >= d / 1000 }
+const ORDERS = {
+  new: ['Newest first'], old: ['Oldest first'], name: ['Name', (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })],
+  short: ['Shortest first', (a, b) => lasts(a) - lasts(b)], long: ['Longest first', (a, b) => lasts(b) - lasts(a)],
+  small: ['Smallest file first', (a, b) => a.bytes - b.bytes], big: ['Biggest file first', (a, b) => b.bytes - a.bytes],
+}
+/** Every filter with its choices. The first choice of each is everything. */
+const FILTERS = {
+  added: ['Date added', [['Any time'], ['Today', within(1)], ['Last 7 days', within(7)], ['Last 30 days', within(30)], ['Longer ago', (s) => !within(30)(s)]]],
+  length: ['Length', [['Any length'], ['Up to 5 seconds', (s) => lasts(s) < 5.05], ['5 to 30 seconds', (s) => lasts(s) >= 5.05 && lasts(s) <= 30], ['Over 30 seconds', (s) => lasts(s) > 30]]],
+  size: ['File size', [['Any size'], ['Up to 512 KB', (s) => s.bytes <= 512 * KB], ['512 KB to 5 MB', (s) => s.bytes > 512 * KB && s.bytes <= 5 * MB], ['Over 5 MB', (s) => s.bytes > 5 * MB]]],
+  format: ['File format', [['Any format'], ...FORMATS.flatMap(([, all]) => all).map((f) => [f.toUpperCase(), (s) => formatOf(s) === f])]],
+  key: ['On a key', [['All sounds'], ['On a key or shortcut', (s) => !!(placeOf(s) || s.trigger)], ['Not on a key yet', (s) => !placeOf(s) && !s.trigger]]],
+}
+let filters = {} // for each filter that is on, the number of its choice
+const query = () => $('search').value.trim().toLowerCase()
+const fits = (s) => `${s.name} ${s.video_title} ${s.author}`.toLowerCase().includes(query()) && Object.entries(filters).every(([f, n]) => FILTERS[f][1][n][1](s))
+function inOrder(list) {
+  const by = ORDERS[config.sort]?.[1]
+  return by ? [...list].sort(by) : config.sort === 'old' ? [...list].reverse() : list
+}
+/** Makes sure that a new sound can be seen. */
+function reveal(s) {
+  if (!fits(s)) { filters = {}; $('search').value = '' }
+  showGrid()
+}
+function noFilters() { filters = {}; showFilters(); showGrid() }
+function showFilters() {
+  const pick = (label, options, now, change) => h('label', {}, h('span', { className: 'soft' }, label), h('select', { onchange: (e) => change(e.target.value) }, options.map(([id, text]) => h('option', { value: id, selected: String(id) === String(now) }, text))))
+  $('filters').replaceChildren(
+    pick('Sort by', Object.entries(ORDERS).map(([id, [text]]) => [id, text]), ORDERS[config.sort] ? config.sort : 'new', (sort) => attempt(async () => { config = await call('config', { sort }); showGrid() })),
+    ...Object.entries(FILTERS).filter(([f]) => f !== 'key' || !lite()).map(([f, [label, choices]]) => pick(label, choices.map(([text], n) => [n, text]), filters[f] ?? 0, (n) => { if (+n) filters[f] = +n; else delete filters[f]; showGrid() })),
+    h('button', { type: 'button', id: 'nofilters', onclick: noFilters }, icon('close', 16), 'Clear filters'))
+}
+$('filters').onbeforetoggle = (e) => { if (e.newState === 'open') { showFilters(); showGrid() } }
+$('filters').ontoggle = (e) => {
+  if (e.newState !== 'open') return
+  // Under its button, but never outside of the window.
+  const box = $('filters'), at = $('filter').getBoundingClientRect()
+  box.style.left = Math.max(8, Math.min(at.left, innerWidth - box.offsetWidth - 8)) + 'px'
+  box.style.top = Math.max(8, Math.min(at.bottom + 8, innerHeight - box.offsetHeight - 8)) + 'px'
+}
+$('sounds').addEventListener('scroll', () => $('filters').hidePopover())
+addEventListener('resize', () => $('filters').hidePopover())
+
+// ---- backups and packs ----
+let packing = null // what shows how far it is
+/** One thing at a time, and its button says how far it is. */
+async function pack(button, text, work) {
+  if (packing) return
+  const was = [...button.childNodes]
+  packing = (part) => { button.textContent = `${text} ${Math.round(part * 100)}%` }
+  button.disabled = true; packing(0)
+  try { return await work() } finally { packing = null; button.disabled = false; button.replaceChildren(...was) }
+}
+const many = (n) => `${n} ${n === 1 ? 'sound' : 'sounds'}`
+const fileName = (path) => path.split('\\').pop()
+const today = () => { const d = new Date(), two = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}` }
+async function backUp(button) {
+  const to = await call('where_to', { name: `Synesthesia backup ${today()}` })
+  if (!to) return
+  const r = await pack(button, 'Saving', () => call('back_up', { to }))
+  if (r) note(`Your backup is ready: ${many(r.count)} and your settings, ${sizeOf(r.bytes)}.`)
+}
+/** Shows what is in a backup or a pack, and adds it if the person wants that. `from` is { path } or { upload }. */
+async function openPack(from) {
+  const box = $('ask'), done = () => from.upload && call('drop_upload', from).catch(() => {})
+  let p
+  try { p = await call('look_in', from) } catch (e) { done(); throw e }
+  if (document.querySelector('dialog[open]')) { done(); return note('Close this first, then open the file again.') }
+  const backup = p.kind === 'backup', n = p.names.length
+  let settings = p.settings, added = false
+  const go = h('button', { className: 'main', onclick: () => attempt(async () => {
+    const r = await pack(go, backup ? 'Restoring' : 'Adding', () => call('unpack', { ...from, settings }))
+    if (!r) return
+    added = true; box.close()
+    await loadState(); showChecks()
+    for (const s of sounds.filter((s) => r.added.includes(s.id)).slice(0, 1)) reveal(s)
+    await loadDeck(); showGrid(); if (!$('settings').hidden) showSettings()
+    const says = [r.added.length ? `${many(r.added.length)} ${r.added.length === 1 ? 'is' : 'are'} ${backup ? 'back' : 'added'}.` : backup && !r.failed ? 'All sounds of this backup are here.' : '',
+      backup && settings && !r.problem ? 'Your settings are back too.' : '', r.failed ? `${many(r.failed)} couldn’t be read.` : '', r.problem]
+    note(says.filter(Boolean).join(' '), !!(r.failed || r.problem))
+  }) }, icon(backup ? 'restore' : 'import'), backup ? 'Restore' : n === 1 ? 'Add the sound' : `Add ${many(n)}`)
+  const made = new Date(p.made * 1000).toLocaleDateString([], { dateStyle: 'long' })
+  box.replaceChildren(h('h2', {}, backup ? 'Restore this backup?' : `Add “${p.name}”?`),
+    h('p', { className: 'soft' }, `Made on ${made}, with ${many(n)}, ${sizeOf(p.bytes)}.${p.here ? ` ${p.here === n ? 'All of them are' : p.here === 1 ? 'One of them is' : `${p.here} of them are`} here already and ${p.here === 1 ? 'stays' : 'stay'} as ${p.here === 1 ? 'it is' : 'they are'}.` : ''}`),
+    n ? h('ul', { className: 'names' }, p.names.map((name) => h('li', {}, name))) : '',
+    p.settings ? h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => (settings = e.target.checked) }), 'Also bring back my settings') : '',
+    h('div', {}, h('button', { onclick: () => box.close() }, 'Cancel'), go))
+  box.oncancel = (e) => { if (packing) e.preventDefault() }
+  box.onclose = () => { box.onclose = box.oncancel = null; if (!added) done() }
+  box.showModal(); go.focus()
+}
+
+let chosen = null // the ids of the sounds that are selected, while selecting
+function choose(on) { chosen = on ? new Set() : null; showGrid() }
+function showChoosing() {
+  $('choosing').hidden = !chosen
+  $('select').hidden = !sounds.length || !!chosen
+  if (!chosen) return
+  for (const id of chosen) if (!sounds.some((s) => s.id === id)) chosen.delete(id)
+  const shown = sounds.filter(fits), hidden = chosen.size - shown.filter((s) => chosen.has(s.id)).length, all = shown.length > 0 && shown.every((s) => chosen.has(s.id))
+  $('choosing').replaceChildren(
+    h('span', { className: 'grow' }, chosen.size ? `${many(chosen.size)} selected${hidden ? `, ${hidden} not shown here` : ''}` : 'Click the sounds you want'),
+    h('button', { type: 'button', className: 'plain', onclick: () => { for (const s of shown) all ? chosen.delete(s.id) : chosen.add(s.id); showGrid() } }, all ? 'Select none' : 'Select all'),
+    h('button', { type: 'button', className: 'plain', onclick: () => choose(false) }, 'Cancel'),
+    h('button', { type: 'button', className: 'main', disabled: !chosen.size, onclick: () => attempt(makePack) }, icon('pack'), 'Make a pack'))
+}
+$('select').onclick = () => choose(true)
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && chosen && !drag && !e.target.matches?.('input') && !document.querySelector('dialog[open], #filters:popover-open')) choose(false) })
+/** Saves the selected sounds as one file for somebody else. */
+async function makePack() {
+  const box = $('ask'), ids = [...chosen], size = await call('pack_size', { ids })
+  let originals = false
+  const name = h('input', { type: 'text', value: 'Sound pack', maxLength: 60, 'aria-label': 'Name of the pack', spellcheck: false, onkeydown: (e) => { if (e.key === 'Enter') go.click() } })
+  const about = h('p', { className: 'soft' }), show = () => { about.textContent = `${many(ids.length)}, ${sizeOf(size.files + (originals ? size.originals : 0))} or less.` }
+  const go = h('button', { className: 'main', onclick: () => attempt(async () => {
+    const title = name.value.trim() || 'Sound pack', to = await call('where_to', { name: title })
+    if (!to) return
+    const r = await pack(go, 'Saving', () => call('make_pack', { to, name: title, ids, originals }))
+    if (!r) return
+    choose(false)
+    box.replaceChildren(h('h2', {}, 'Your pack is ready'),
+      h('p', { className: 'soft' }, `${fileName(r.to)} has ${many(r.count)} and is ${sizeOf(r.bytes)}. Your friend can drop it on Synesthesia, or unpack it to get normal sound files.`),
+      h('div', {}, h('button', { onclick: () => box.close() }, 'Close'), h('button', { onclick: () => call('show_file', { path: r.to }) }, icon('folder', 16), 'Show it'),
+        h('button', { className: 'main', title: 'Copies the file, so you can paste it in a chat', onclick: () => attempt(async () => { await call('copy_file', { path: r.to }); note('The pack is copied. Paste it in a chat with Ctrl+V.') }) }, icon('copy', 16), 'Copy file')))
+  }) }, icon('pack'), 'Save the pack')
+  show()
+  box.replaceChildren(h('h2', {}, 'Make a pack'), about, h('label', { className: 'named' }, h('span', {}, 'Name'), name),
+    h('label', { className: 'check' }, h('input', { type: 'checkbox', onchange: (e) => { originals = e.target.checked; show() } }), h('span', {}, 'Include the originals', h('small', {}, 'Then your friend can undo your edits and trim the sounds again. They can also hear the parts you cut out.'))),
+    h('div', {}, h('button', { onclick: () => box.close() }, 'Cancel'), go))
+  box.oncancel = (e) => { if (packing) e.preventDefault() }
+  box.onclose = () => { box.onclose = box.oncancel = null }
+  box.showModal(); name.select()
+}
+
 // ---- the library ----
 function showGrid() {
-  const query = $('search').value.trim().toLowerCase()
-  const list = sounds.filter((s) => `${s.name} ${s.video_title} ${s.author}`.toLowerCase().includes(query))
-  $('count').textContent = sounds.length ? (query ? `${list.length} of ${sounds.length}` : `${sounds.length} ${sounds.length === 1 ? 'sound' : 'sounds'}`) : ''
-  $('searchbox').hidden = sounds.length < 2 && !query
-  $('empty').textContent = sounds.length ? (list.length ? '' : `No sounds match “${$('search').value.trim()}”.`) : jobs.length ? '' : 'No sounds yet. Copy a link on YouTube, paste it above, and the sound shows up here' + (lite() ? '.' : ' and on your device.')
+  const list = inOrder(sounds.filter(fits)), on = Object.keys(filters).length
+  $('filter').hidden = !sounds.length
+  $('filter').classList.toggle('on', on > 0)
+  $('filter').replaceChildren(icon('filter', 16), `Sort and filter${on ? ` (${on})` : ''}`)
+  if ($('nofilters')) $('nofilters').disabled = !on
+  $('count').textContent = sounds.length ? (query() || on ? `${list.length} of ${sounds.length}` : `${sounds.length} ${sounds.length === 1 ? 'sound' : 'sounds'}`) : ''
+  $('searchbox').hidden = !sounds.length
+  $('empty').textContent = sounds.length ? (list.length ? '' : on ? 'No sounds match your filters.' : `No sounds match “${$('search').value.trim()}”.`) : jobs.length ? '' : 'No sounds yet. Paste a YouTube link above, or drop a sound file anywhere on this window.'
   $('empty').hidden = !$('empty').textContent
+  if (on && !list.length) $('empty').append(h('button', { type: 'button', onclick: noFilters }, 'Clear filters'))
   const going = jobs.map((job) => {
     const cell = h('div', { className: 'cell', 'data-job': job.id },
       h('div', { className: 'pic' }, mark(64), h('div', { className: 'bar' }, h('i'))),
       h('div', { className: 'name' }), h('div', { className: 'soft' }),
-      h('button', { className: 'bin', style: 'opacity:1', 'aria-label': 'Stop', title: 'Stop', onclick: () => call('stop', { id: job.id }) }, icon('close', 16)))
+      !job.stays && h('button', { className: 'bin', style: 'opacity:1', 'aria-label': 'Stop', title: 'Stop', onclick: () => call('stop', { id: job.id }) }, icon('close', 16)))
     fillJob(cell, job)
     return cell
   })
   $('grid').replaceChildren(...going, ...list.map(cell))
+  showChoosing()
 }
 function cell(s) {
   const at = !lite() && [placeOf(s), s.given, s.trigger?.label].filter(Boolean).join(' · ')
-  const img = h('img', { src: `/media/${s.id}.jpg`, alt: '', loading: 'lazy', onerror: () => img.remove() })
+  const img = h('img', { src: `/media/${s.id}.jpg`, alt: '', loading: 'lazy', draggable: false, onerror: () => img.remove() })
   const listen = h('button', { className: 'listen', 'aria-label': `Listen to ${s.name}`, title: 'Listen here' }, icon('play', 16))
   const show = (on) => { listen.classList.toggle('on', on); listen.replaceChildren(icon(on ? 'stop' : 'play', 16)) }
   show(playing?.id === s.id)
   if (playing?.id === s.id) playing.over = () => show(false)
   listen.onclick = () => { if (playing?.id === s.id) return stopSound(); playSound(s, { over: () => show(false) }); show(true) }
-  return h('div', { className: 'cell', style: `--c:${colorOf(s)}` },
-    h('button', { className: 'open', title: 'Trim or change', onclick: () => edit(s) },
-      h('span', { className: 'pic' }, icon('note', 30), img, at && h('em', {}, at), h('b', {}, length(s.end - s.start))),
+  const pick = () => {
+    const on = !chosen.has(s.id)
+    on ? chosen.add(s.id) : chosen.delete(s.id)
+    all.classList.toggle('chosen', on); open.setAttribute('aria-pressed', String(on)); showChoosing()
+  }
+  const open = h('button', { className: 'open', 'aria-pressed': chosen && String(chosen.has(s.id)), title: chosen ? 'Click to select it' : `${canDrag() ? 'Click to edit it, or drag it onto a free key' : 'Click to edit it'}\nAdded ${new Date(s.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}\n${formatOf(s).toUpperCase()}, ${sizeOf(s.bytes)}`, onclick: () => (chosen ? pick() : edit(s)), onpointerdown: (e) => chosen || grab(e, { sound: s, name: s.name }) },
+      h('span', { className: 'pic' }, icon('note', 30), img, at && h('em', {}, at), h('b', {}, length(lasts(s)))),
       h('span', { className: 'name' }, s.name),
-      h('span', { className: 'soft name', style: 'font-weight:400' }, at || s.key || lite() ? s.author : 'Not on a key yet')),
-    listen,
-    h('button', { className: 'bin', 'aria-label': `Delete ${s.name}`, title: 'Delete', onclick: () => remove(s) }, icon('trash')))
+      h('span', { className: 'soft name', style: 'font-weight:400' }, [(filters.size || ['small', 'big'].includes(config.sort)) && sizeOf(s.bytes), doneTo(s).join(', ').replace(/^./, (c) => c.toUpperCase()), at || s.key || lite() ? s.author : 'Not on a key yet'].filter(Boolean).join(' \u00b7 ')))
+  const all = h('div', { className: chosen ? `cell choose${chosen.has(s.id) ? ' chosen' : ''}` : 'cell', style: `--c:${colorOf(s)}` }, open, listen,
+    chosen ? h('i', { className: 'tick' }, icon('check', 16)) : h('button', { className: 'bin', 'aria-label': `Delete ${s.name}`, title: 'Delete', onclick: () => remove(s) }, icon('trash')))
+  return all
 }
 $('search').oninput = showGrid
 $('search').onkeydown = (e) => { if (e.key === 'Escape') { $('search').value = ''; showGrid() } }
 $('folder').onclick = () => attempt(() => call('open_folder'))
 
+/** Everything the editor can change, the way app.rs wants it. */
+const fieldsOf = (s) => ({ id: s.id, name: s.name, start: s.start, end: s.end, volume: s.volume, press: s.press, thumbnail: s.thumbnail, finish: { normalize: s.normalize, fry: s.fry, nuke: s.nuke, low: s.low, pops: s.pops, amount: s.amount, fry_amount: s.fry_amount, ...mixOf(s) }, format: formatOf(s), trigger: s.trigger, base: s.base })
 const swap = (s) => { sounds = sounds.map((x) => (x.id === s.id ? s : x)) }
 
 function remove(s) {
@@ -539,20 +916,27 @@ function remove(s) {
 }
 
 // ---- the editor ----
+const DISCORD = 5 // seconds, a little under what its soundboard takes
 const STILL = 900 // how many milliseconds a handle is held still before the waveform zooms in
 let previews = 0 // every preview gets an address of its own, so an old one is never played
-function edit(s, wanted = null) {
+/** `fresh` means that the key was made somewhere else, so the sound goes away again if it isn’t saved. */
+function edit(s, wanted = null, fresh = false) {
   stopSound()
   const box = $('editor'), total = s.seconds, least = Math.min(0.1, total)
-  const on = Object.fromEntries(EFFECTS.map((e) => [e, !!s[e]]))
+  const on = Object.fromEntries(EFFECTS.map((e) => [e, !!s[e]])), mix = mixOf(s)
+  const how = { fry: s.fry_amount, low: s.amount } // how much of these two
   let { start, end, volume, press, thumbnail, normalize } = s, head = start, keys = s.trigger ?? wanted
   const at = placeOf(s), plan = planned(), device = board(), to = { ...goal(), trigger: null }
   const deck = boards.some((b) => b.kind === 'streamdeck'), paste = app() && !device.direct
   const adds = !lite() && !own() && !device.missing && (!at || app()) // a soundboard can have it besides the key
   // Adding from here can make a new page as well, so it says so here too.
-  const news = !at && plan?.kind === 'new_page' ? explain(plan, pages[plan.after]) : ''
+  const news = plan?.kind === 'new_page' ? explain(plan, pages[plan.after], at ? 'the other key' : 'this sound')
+    : at || !plan ? '' : plan.kind === 'full' ? plan.why : `Add puts it on ${pageName(pages[plan.page])}, key ${keyNumber(pages[plan.page], plan.key)}`
 
-  const name = h('input', { type: 'text', id: 'editor-title', value: s.name, maxLength: 60, 'aria-label': 'Name', spellcheck: false })
+  const name = h('input', { type: 'text', id: 'editor-title', value: s.name, maxLength: 60, 'aria-label': 'Name', spellcheck: false, oninput: () => (base = null) })
+  // A name that was made for a copy keeps up with its effects, until the person types another one.
+  let base = s.base
+  const rename = () => { if (base != null) name.value = nameFor(base, { ...on, ...mix }, sounds.filter((x) => x.id !== s.id)).name }
   const canvas = h('canvas'), line = h('div', { className: 'head-line' })
   const grip = (label, get, set) => {
     const el = h('div', { className: 'grip', role: 'slider', tabIndex: 0, 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': total, title: 'Hold it still to zoom in' })
@@ -606,7 +990,7 @@ function edit(s, wanted = null) {
     } else if (held?.close) {
       // Dragging past the side goes on to what is next to it, faster when it is further.
       const spot = spotOf(), past = spot < 0 ? spot : spot > 1 ? spot - 1 : 0
-      if (past && held.get() === anchor.at) {
+      if (past && Math.abs(held.get() - anchor.at) < 1e-6) {
         view.from = Math.max(0, Math.min(total - view.width, view.from + Math.max(-1, Math.min(1, past * 8)) * view.width * (passed / 1000)))
         follow()
       }
@@ -617,10 +1001,33 @@ function edit(s, wanted = null) {
   let detail = null, loading = null
   const loadDetail = () => (loading ??= call('waveform', { id: s.id }).then(() => fetch(`/media/${s.id}.waveform`)).then((r) => r.arrayBuffer()).then((b) => { if (b.byteLength) detail = new Uint8Array(b); if (box.open) draw() }).catch(() => {}))
 
-  const setStart = (v) => { start = Math.max(0, Math.min(v, end - least)); head = start; moved() }
-  const setEnd = (v) => { end = Math.min(total, Math.max(v, start + least)); moved() }
+  // While a part is cut for Discord, it keeps its length and moves as a whole.
+  let discord = formatOf(s) === 'mp3' && total / mix.speed > DISCORD + 0.01 && Math.abs((end - start) / mix.speed - DISCORD) < 0.01, was = null
+  const cutTo = (a, b) => { start = Math.max(0, a); end = Math.min(total, b); head = start; moved() }
+  const moveTo = (v) => { const long = end - start; v = Math.max(0, Math.min(v, total - long)); cutTo(v, v + long) }
+  const setStart = (v) => { if (discord) return moveTo(v); start = Math.max(0, Math.min(v, end - least)); head = start; moved() }
+  const setEnd = (v) => { if (discord) return moveTo(v - end + start); end = Math.min(total, Math.max(v, start + least)); moved() }
   const left = grip('Start', () => start, setStart), right = grip('End', () => end, setEnd)
-  const wave = h('div', { className: 'wave', onclick: (e) => { head = Math.max(start, Math.min(where(e), end - 0.05)); play(true) } }, canvas, line, left, right)
+  /** The part between the handles, to take hold of anywhere. */
+  const part = h('div', { className: 'part', title: 'Drag it to choose another part. Hold it still to zoom in' })
+  let slid = false // whether the last press moved it, because then it wasn’t a click
+  part.onpointerdown = (e) => {
+    if (e.button) return
+    part.setPointerCapture(e.pointerId); slid = false
+    const r = wave.getBoundingClientRect(), spot = (e.clientX - r.left) / r.width, into = view.from + spot * view.width - start
+    held = { get: () => start + into, set: (v) => moveTo(v - into), off: 0, x: e.clientX, still: e.clientX, since: performance.now(), close: false }
+    anchor = { at: start + into, spot }
+    loadDetail(); animate()
+  }
+  part.onpointermove = (e) => {
+    if (!held || !part.hasPointerCapture(e.pointerId) || (!slid && Math.abs(e.clientX - held.x) < 4)) return
+    slid = true; held.x = e.clientX
+    if (Math.abs(held.x - held.still) > 8) { held.still = held.x; held.since = performance.now() }
+    follow()
+  }
+  part.onpointerup = part.onpointercancel = part.onlostpointercapture = () => { if (held?.close) slid = true; held = null }
+  part.onclick = (e) => { if (slid) e.stopPropagation() }
+  const wave = h('div', { className: 'wave', onclick: (e) => { head = Math.max(start, Math.min(where(e), end - 0.05)); play(true) } }, canvas, part, line, left, right)
   const where = (e) => { const r = wave.getBoundingClientRect(); return view.from + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * view.width }
 
   const field = (label, get, set) => { const i = h('input', { type: 'text', 'aria-label': label, onchange: () => { const v = seconds(i.value); if (v !== null) set(v); i.value = fine(get()) }, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); i.blur() } } }); return i }
@@ -651,8 +1058,10 @@ function edit(s, wanted = null) {
   const put = (el, t) => { const p = place(t); el.style.left = p * 100 + '%'; el.style.visibility = p < -0.001 || p > 1.001 ? 'hidden' : '' }
   function moved() {
     put(left, start); put(right, end); put(line, head)
+    const a = Math.max(0, Math.min(1, place(start))), b = Math.max(0, Math.min(1, place(end)))
+    part.hidden = !discord || end - start >= total - 0.001; part.style.left = a * 100 + '%'; part.style.width = (b - a) * 100 + '%'
     left.setAttribute('aria-valuenow', start.toFixed(2)); right.setAttribute('aria-valuenow', end.toFixed(2))
-    from.value = fine(start); until.value = fine(end); long.textContent = length(end - start)
+    from.value = fine(start); until.value = fine(end); long.textContent = length((end - start) / mix.speed)
     if (playing?.made) { if (playing.start !== start || playing.end !== end) stopSound() } // that one was made for another part
     else if (playing) { playing.end = end; if (audio.currentTime < start) audio.currentTime = start }
     draw()
@@ -667,11 +1076,12 @@ function edit(s, wanted = null) {
     if (!gains.has(part)) gains.set(part, await call('gain', { id: s.id, start, end }))
     return gains.get(part)
   }
+  const finishing = () => ({ normalize, ...on, amount: how.low, fry_amount: how.fry, ...mix })
   let made = { key: '', url: null, pops: 0 }, making = Promise.resolve()
   /** What to play for this part: the original at another level, or a preview with the effects. */
   async function ready() {
-    if (!hasEffects(on)) return { gain: await gainNow(), made: null }
-    const want = { id: s.id, start, end, finish: { normalize, ...on } }, key = JSON.stringify(want)
+    if (!hasEffects({ ...on, ...mix })) return { gain: await gainNow(), made: null }
+    const want = { id: s.id, start, end, finish: finishing() }, key = JSON.stringify(want)
     // One at a time, because only the last one is kept.
     const mine = making.catch(() => {}).then(async () => {
       if (made.key !== key) { made = { key: '', url: null }; const { pops } = await call('preview', want); made = { key, pops, url: `/media/${s.id}.preview?${++previews}` } }
@@ -687,12 +1097,48 @@ function edit(s, wanted = null) {
     if (on[name] && name === 'nuke') on.fry = false // nuking is frying, but much worse
     if (on[name] && name === 'fry') on.nuke = false
     for (const [n, b] of Object.entries(switches)) b.setAttribute('aria-pressed', on[n])
+    showMuch(); rename()
     stopSound(); if (measuring % 2) measuring++
     ask = name === 'pops' && on.pops
     label()
     if (on[name]) { head = start; play() } // so you hear right away what it did
   } }, icon(name, 16), text))
-  const label = (wait) => button.replaceChildren(icon(playing || wait ? 'stop' : 'play', 16), wait ? (on.nuke ? 'Nuking' : on.fry ? 'Frying' : on.low ? 'Ruining' : on.pops ? 'Cleaning' : 'Measuring') : playing ? 'Stop' : 'Listen')
+  const again = () => { head = start; play() }
+  const quiet = () => { stopSound(); if (measuring % 2) measuring++; label() }
+  // How much of an effect. It slides out of its button, like the volume of a video player.
+  const strength = (name, text) => {
+    const bar = slider(how[name], text, (v) => { how[name] = v; quiet() }, again)
+    bar.classList.add('much'); bar.title = 'Further to the right is worse'
+    return bar
+  }
+  const much = { fry: strength('fry', 'How deep fried it is'), low: strength('low', 'How low the quality is') }
+  const showMuch = () => { for (const [name, bar] of Object.entries(much)) { bar.classList.toggle('out', on[name]); bar.inert = !on[name] } }
+  showMuch()
+  // Effects with a slider. Their button turns them on and off, and the slider remembers where it was.
+  function tune(name, text, title, sliders) {
+    const parts = Object.fromEntries(sliders.map((x) => [x.key, mix[x.key] === PLAIN[x.key] ? x.usual : mix[x.key]]))
+    let out = sliders.some((x) => mix[x.key] !== PLAIN[x.key])
+    const set = () => { const before = mix.speed; for (const x of sliders) mix[x.key] = out ? parts[x.key] : PLAIN[x.key]; if (mix.speed !== before) paced(before); rename() }
+    const bars = sliders.map((x) => {
+      const bar = slider(parts[x.key], x.label, (v) => { parts[x.key] = v; set(); quiet() }, again, x)
+      bar.classList.add('much'); if (x.says) bar.prepend(h('span', { className: 'soft' }, x.says))
+      return bar
+    })
+    const show = () => { toggle.setAttribute('aria-pressed', String(out)); for (const b of bars) { b.classList.toggle('out', out); b.inert = !out } }
+    const toggle = h('button', { className: 'effect', title, onclick: () => { out = !out; show(); set(); quiet(); if (out) again() } }, icon(name, 16), text)
+    show()
+    return h('span', { className: 'tune' }, toggle, ...bars)
+  }
+  /** At another speed, five seconds for Discord are another part of the original. */
+  function paced(before) {
+    if (discord) {
+      const now = (end - start) / before
+      if (Math.abs(now - DISCORD) < 0.01 || (end - start) / mix.speed > DISCORD) { const long = Math.min(total, DISCORD * mix.speed), a = Math.min(start, total - long); return cutTo(a, a + long) }
+    }
+    moved()
+  }
+  const signed = (v) => (v > 0 ? '+' : '') + v, sec = (v) => v.toFixed(1) + ' s'
+  const label = (wait) => button.replaceChildren(icon(playing || wait ? 'stop' : 'play', 16), wait ? (on.nuke ? 'Nuking' : on.fry ? 'Frying' : on.low ? 'Ruining' : on.pops ? 'Cleaning' : hasEffects(mix) ? 'Mixing' : 'Measuring') : playing ? 'Stop' : 'Listen')
   async function play(jump = false) {
     if (measuring % 2) { measuring++; return label() }
     if (playing && !jump) return stopSound()
@@ -705,7 +1151,7 @@ function edit(s, wanted = null) {
     if (!sound || !box.open) return label()
     if (ask) { ask = false; note(made.pops ? `Removed ${made.pops} ${made.pops === 1 ? 'pop' : 'pops'}.` : 'No pops found in this part.') }
     if (head < start || head >= end - 0.05) head = start
-    playSound(s, { ...sound, from: head, start, end, volume, tick: (t) => { head = Math.max(start, t); put(line, head) }, over: () => { if (head >= end - 0.1) head = start; put(line, head); label() } })
+    playSound(s, { ...sound, from: head, start, end, volume, speed: mix.speed, tick: (t) => { head = Math.max(start, t); put(line, head) }, over: () => { if (head >= end - 0.1) head = start; put(line, head); label() } })
     label()
   }
 
@@ -716,65 +1162,106 @@ function edit(s, wanted = null) {
     busy = true; stopSound(); buttons.forEach((b) => (b.disabled = true))
     try { await job() } catch (e) { note(e.message, true) } finally { busy = false; buttons.forEach((b) => (b.disabled = false)) }
   }
+  const fields = () => ({ id: s.id, name: name.value, start, end, volume, press, thumbnail, finish: finishing(), format: format.value, trigger: keys, base })
+  let back = null // undoes the save
   const save = async () => {
-    const r = await call('edit', { id: s.id, name: name.value, start, end, volume, press, thumbnail, finish: { normalize, ...on }, format: format.value, trigger: keys })
-    swap(r.sound)
+    const old = fieldsOf(s), changed = fresh || JSON.stringify(old) !== JSON.stringify(fields())
+    const r = await call('edit', fields())
+    // A key that was made on the GoXLR itself can’t become what it was.
+    back = r.theirs ? () => call('undo', { id: s.id }) : changed && !fresh ? () => call('edit', old) : null
+    fresh = false; swap(r.sound)
     if (r.problem) note(`Saved, but not everything could be changed. ${r.problem}`, true)
     return r
   }
-  const finish = async (text) => { box.close(); showGrid(); await loadDeck(); if (text) note(text) }
+  const finish = async (text, undo = null) => { box.close(); showGrid(); await loadDeck(); if (text) note(text, false, undo) }
   const act = (cls, ico, text, job) => { const b = h('button', { className: cls, onclick: () => work(job) }, ico && icon(ico), text); buttons.push(b); return b }
   const noSilence = act('', 'silence', 'Remove silence', async () => {
     const [a, b] = await call('silence', { id: s.id, start, end }), less = a - start + end - b
     if (less < 0.01) return note('There is no silence at the start or end.')
-    setEnd(b); setStart(a)
+    cutTo(a, b)
     note(`Removed ${less.toFixed(less < 0.1 ? 2 : 1)} s of silence.`)
   })
   noSilence.title = 'Moves the handles to where the sound starts and ends'
-  const format = h('select', { 'aria-label': 'File format' }, formatOptions(formatOf(s)))
+  const format = h('select', { 'aria-label': 'File format', onchange: () => { if (discord && format.value !== 'mp3') { was = null; setDiscord(false) } } }, formatOptions(formatOf(s)))
   // Discord takes 5.2 seconds and 512 KB, as MP3 or OGG. A WAV of five seconds is already too big.
-  const forDiscord = h('button', { title: 'At most 5 seconds, as an MP3', onclick: () => {
-    const cut = end - start > 5.005, mp3 = format.value === 'mp3'
-    if (!cut && mp3) return note('This already fits Discord’s soundboard.')
-    if (cut) { stopSound(); setEnd(start + 5) }
-    format.value = 'mp3'
-    note(cut ? 'Cut to 5 seconds from the start handle, as an MP3. Press Save to keep it.' : 'The length already fits. It is saved as an MP3 now, which Discord takes. Press Save to keep it.')
+  const forDiscord = h('button', { className: 'effect', title: 'At most 5 seconds, as an MP3. Drag the part to choose which 5 seconds', onclick: () => {
+    if (discord) { if (was) format.value = was; was = null; return setDiscord(false) }
+    const cut = (end - start) / mix.speed > DISCORD + 0.005
+    if (cut) { stopSound(); cutTo(start, start + DISCORD * mix.speed) }
+    was = format.value; format.value = 'mp3'; setDiscord(true)
+    note(cut || !part.hidden ? 'Drag the marked part to where you want it, then press Save.' : 'All of it fits. It is saved as an MP3, which Discord takes.')
   } }, icon('cut', 16), 'Trim for Discord soundboard')
+  function setDiscord(yes) { discord = yes; forDiscord.setAttribute('aria-pressed', String(yes)); moved() }
+
+  // A copy has its own edits, so one key can play the plain sound and another one the fried one.
+  const copyTo = async (goal) => {
+    const typed = base == null && name.value.trim() !== s.name && name.value.trim()
+    const c = await call('copy', { ...fields(), ...(typed ? {} : copyName(s, { ...on, ...mix })), stays: !goal })
+    if (!goal) return { sound: c }
+    try { return await call('put', { id: c.id, goal }) } catch (e) { await call('discard', { id: c.id }); throw e }
+  }
+  const another = at && !app() && !device.missing ? act('', 'plus', 'Add to another key', async () => {
+    const done = await copyTo(to)
+    sounds.unshift(done.sound); picked = viewed = null
+    if (done.moved) await loadState()
+    await finish(); placed(done, device.name, false, done.moved ? null : () => call('delete', { id: done.sound.id }))
+  }) : null
+  if (another) another.title = `Keeps this key as it is saved, and puts what you hear now on another one. ${plan ? explain(plan, pages[plan.page ?? plan.after], 'the other key').replace(/^The other key goes/, 'It goes') : ''}`
+  const spare = lite() || own() ? act('', 'copy', 'Save as a copy', async () => {
+    const { sound } = await copyTo(null)
+    sounds.unshift(sound); await finish(`“${sound.name}” is saved as a copy.${own() ? ' Open it to choose its own shortcut.' : ''}`)
+  }) : null
+  if (spare) spare.title = 'Keeps this sound as it is saved, and makes another one of what you hear now'
 
   box.replaceChildren(
-    h('div', { className: 'title' }, name, h('button', { className: 'plain', title: 'Open the video on YouTube', onclick: () => call('open_video', { id: s.id }) }, icon('link', 16), 'YouTube'),
+    h('div', { className: 'title' }, name, s.video && h('button', { className: 'plain', title: 'Open the video on YouTube', onclick: () => call('open_video', { id: s.id }) }, icon('link', 16), 'YouTube'),
       h('button', { className: 'plain square', 'aria-label': 'Close', title: 'Close', onclick: () => box.close() }, icon('close'))),
     wave,
     h('div', { className: 'transport' }, button, long, here('Start here', setStart), here('End here', setEnd), h('label', {}, 'From', from), h('label', {}, 'to', until)),
     h('div', { className: 'effects cuts' }, noSilence, forDiscord, h('span', { className: 'grow' }), h('label', {}, 'File format', format)),
-    h('div', { className: 'effects' },
+    h('div', { className: 'effects cuts' },
       effect('pops', 'Remove pops', 'Takes out clicks and pops'),
-      effect('fry', 'Deep fry', 'Far too much bass, distortion and crunch, like the memes'),
+      h('span', { className: 'tune' }, effect('fry', 'Deep fry', 'Far too much bass, distortion and crunch'), much.fry),
       effect('nuke', 'Nuke it', 'Deep fry, but much harsher'),
-      effect('low', 'Extreme low quality', 'Like a tiny MP3 over an old phone')),
+      h('span', { className: 'tune' }, effect('low', 'Low quality', 'Like a tiny MP3 over an old phone'), much.low)),
+    h('div', { className: 'effects' },
+      tune('speed', 'Speed', 'Faster or slower, at the same pitch', [{ key: 'speed', label: 'Speed', usual: 1.25, min: 0.5, max: 2, step: 0.05, text: (v) => v.toFixed(2) + '×' }]),
+      tune('pitch', 'Pitch', 'Higher or lower, at the same speed', [{ key: 'pitch', label: 'Pitch in semitones', usual: 5, min: -12, max: 12, text: signed }]),
+      tune('boost', 'Boost', 'Louder than the original. Peaks are kept from crackling', [{ key: 'boost', label: 'Boost in dB', usual: 6, min: 1, max: 20, text: (v) => `+${v} dB` }]),
+      tune('fade', 'Fade', 'Starts and ends softly', [
+        { key: 'fade_in', label: 'Fade in', says: 'In', usual: Math.min(1, Math.round(total * 2) / 10), min: 0, max: 5, step: 0.1, text: sec },
+        { key: 'fade_out', label: 'Fade out', says: 'Out', usual: Math.min(1, Math.round(total * 2) / 10), min: 0, max: 5, step: 0.1, text: sec }])),
     lite() ? '' : h('div', { className: 'pair' },
       h('label', {}, h('span', {}, 'Volume'), slider(volume, 'Volume', (v) => { volume = v; if (playing) audio.volume = v / 100 })),
       h('label', {}, h('span', {}, 'When you press the key'), pressSelect(press, (v) => (press = v)))),
     h('div', { className: 'pair low' },
       !lite() && h('div', {}, h('span', {}, 'Shortcut or pad'), catcher(keys, s.id, (t) => (keys = t))),
       h('div', { className: 'checks' },
-        deck && h('label', { className: 'check', title: 'Shows the video’s thumbnail as the picture of its Stream Deck key' }, h('input', { type: 'checkbox', checked: thumbnail, onchange: (e) => (thumbnail = e.target.checked) }), 'Thumbnail on the key'),
+        deck && s.video && h('label', { className: 'check', title: 'Shows the video’s thumbnail as the picture of its Stream Deck key' }, h('input', { type: 'checkbox', checked: thumbnail, onchange: (e) => (thumbnail = e.target.checked) }), 'Thumbnail on the key'),
         h('label', { className: 'check', title: 'Makes the sound about as loud as other sounds' }, h('input', { type: 'checkbox', checked: normalize, onchange: (e) => { normalize = e.target.checked; stopSound() } }), 'Normalize sound level'))),
     h('div', { className: 'foot' },
-      at ? act('', null, 'Take off the key', async () => { swap(await call('take_off', { id: s.id })); await finish(`The key is free again. “${s.name}” is kept here.`) }) : null,
-      h('span', { className: 'grow soft' }, at ?? news),
-      act(adds ? '' : 'main', null, 'Save', async () => { const r = await save(); await finish(r.problem ? '' : 'Saved') }),
+      at ? act('', null, 'Take off the key', async () => {
+        const goal = goalOf(s)
+        swap(await call('take_off', { id: s.id })); fresh = false
+        await finish(`The key is free again. “${s.name}” is kept here.`, () => call('undo', { id: s.id, goal }))
+      }) : null,
+      h('span', { className: 'grow soft' }, [at, fresh && 'Your own file isn’t changed.', news].filter(Boolean).join('. ').replace('..', '.')),
+      another, spare,
+      act(adds ? '' : 'main', null, 'Save', async () => { const r = await save(); await finish(r.problem ? '' : 'Saved.', back) }),
       !adds ? null : act('main', 'plus', `Add to ${device.name}`, async () => {
         await save()
         const done = await call('put', { id: s.id, goal: to }); swap(done.sound); picked = viewed = null
         if (done.moved) await loadState()
         await finish(); placed(done, device.name, paste)
       })))
-  box.onclose = () => { stopSound(); held = null; call('forget').catch(() => {}); catching?.stop(); removeEventListener('resize', draw) }
+  box.onclose = () => {
+    if (fresh) { sounds = sounds.filter((x) => x.id !== s.id); call('discard', { id: s.id }).catch(() => {}); showGrid() }
+    stopSound(); held = null; call('forget').catch(() => {}); catching?.stop(); removeEventListener('resize', draw)
+  }
   box.oncancel = (e) => { if (busy) e.preventDefault() }
   box.onkeydown = (e) => { if (e.key === ' ' && !e.target.matches('input, button, select')) { e.preventDefault(); play() } }
   addEventListener('resize', draw)
-  label(); box.showModal(); moved(); button.focus()
+  label(); box.showModal(); setDiscord(discord); button.focus()
   findBooms(s)
 }
 
@@ -837,6 +1324,9 @@ function showSettings() {
     card('folder', 'Files',
       row('Sounds folder', config.folder, h('button', { onclick: () => attempt(async () => { const c = await call('pick_folder'); if (c) { config = c; showSettings() } }) }, icon('folder', 16), 'Change')),
       h('p', { className: 'soft' }, 'A new folder is used for new sounds. Sounds you already have stay where they are' + (lite() ? '.' : ', because your keys play them from there.'))),
+    Object.assign(card('backup', 'Backup',
+      row('Back up', 'Saves one file with all your sounds, their originals and edits, and your settings.' + (lite() ? '' : ' It leaves out the pages and keys of your Stream Deck, which its own app can back up.'), h('button', { onclick: (e) => attempt(() => backUp(e.currentTarget)) }, icon('backup', 16), 'Back up')),
+      row('Restore', 'Brings back what is missing. Sounds you already have stay as they are.', h('button', { onclick: () => attempt(async () => { const path = await call('pick_backup'); if (path) await openPack({ path }) }) }, icon('restore', 16), 'Restore'))), { id: 'backup' }),
     card('window', 'Synesthesia on this PC',
       row(setup.here ? 'Installed' : setup.start_menu ? 'Another copy is installed' : 'Not installed',
         setup.here ? 'You can open it from the Start menu, and remove it under Installed apps in Windows.' : setup.start_menu ? 'This one is running from another folder. Installing replaces the installed copy with this one.' : 'Installing puts it in the Start menu, on the desktop and under Installed apps.',
@@ -854,14 +1344,15 @@ function showSettings() {
     card('update', 'Updates',
       row(update ? `Version ${update.version} is available` : `Version ${version}`,
         update ? `You have ${version}. Synesthesia closes for a moment and opens again. Your sounds and settings stay.` : !canUpdate ? 'This copy doesn’t know yet where new versions are published.' : checked ? 'This is the newest version.' : null,
-        update ? h('span', { className: 'both' }, h('button', { className: 'plain', onclick: () => call('whats_new') }, 'What’s new'), h('button', { className: 'main getupdate', disabled: !!fetching, onclick: getUpdate }, fetching || 'Update')) : h('button', { onclick: (e) => checkUpdate(e.target) }, 'Check for updates')),
-      row('Check for updates by itself', 'Once a day while it is open. Nothing is installed until you press Update.', toggle('Check for updates by itself', config.check_updates, async (on) => (config = await call('config', { check_updates: on })).check_updates))),
+        update ? h('span', { className: 'both' }, h('button', { className: 'plain', onclick: showNews }, 'What’s new'), updateButton('Update')) : h('button', { onclick: (e) => checkUpdate(e.target) }, 'Check for updates')),
+      row('Check for updates when Synesthesia opens', 'Shows what is new if there is a newer version. Nothing is installed until you press Update now.', toggle('Check for updates when Synesthesia opens', config.check_updates, async (on) => (config = await call('config', { check_updates: on })).check_updates))),
     card('info', 'How Synesthesia works',
-      h('p', {}, 'Synesthesia downloads only the sound of a video, straight from YouTube. It needs no other downloader.'),
+      h('p', {}, 'Synesthesia downloads only the sound of a video, straight from YouTube. It needs no other downloader. You can also import sounds from this PC, or drop them on the window.'),
       ...(lite() ? [
         h('p', {}, 'Every sound is a normal sound file in your sounds folder, so any other program can use it. The original is kept, so you can trim it again or undo an effect later.'),
         h('p', { className: 'soft' }, 'If YouTube changes something and downloads stop working, Synesthesia needs an update.')] : [
       h('p', {}, 'It finds the devices you have by itself: everything in the Stream Deck app, a GoXLR with the GoXLR Utility running, and MIDI pads. For anything else, let the device’s own software send a keyboard shortcut and choose that here.'),
+      h('p', {}, 'Click a key with a sound to edit it, also one you made in the Stream Deck app. Drag a key to move it, or drag one of your sounds onto a free key. A sound can be on as many keys as you like, each with its own edits.'),
       h('p', {}, 'Your Stream Deck shows the page with the new key for a moment while it is added, then goes back to where you were. Keys you already have are never replaced.'),
       h('p', {}, 'When a page is full, Synesthesia makes a new one after it, with arrows back and forth and the page number. If there is no free key for the arrow, one of your sounds moves to the new page. You see which one before you add.'),
       h('p', { className: 'soft' }, `Keys on a Stream Deck or GoXLR keep working when Synesthesia is closed. If YouTube changes something and downloads stop working, Synesthesia needs an update.`)])),
@@ -875,20 +1366,56 @@ function showSettings() {
 let checked = false // looked since the window opened, and found nothing newer
 let fetching = '' // what the update buttons say while an update is on its way
 const updateButtons = () => document.querySelectorAll('.getupdate')
-function sayUpdate(text) { fetching = text; for (const b of updateButtons()) { b.disabled = !!text; b.textContent = text || 'Update' } }
-let putOff = '' // a version the person wants to hear about later
+function sayUpdate(text) {
+  fetching = text
+  for (const b of updateButtons()) { b.disabled = !!text; b.textContent = text || b.dataset.text }
+  if ($('later-update')) $('later-update').disabled = !!text
+}
+let putOff = {} // the version the person wants to hear about later, and until when it stays quiet
+let soon = 0
 function showUpdate() {
   checked = !update
-  $('news').hidden = !update || putOff === update.version
-  if (update) $('newstext').textContent = `Synesthesia ${update.version} is available. You have ${version}.`
-  if (!$('settings').hidden) showSettings()
+  if (!$('settings').hidden && !catching) showSettings()
+  offerUpdate()
+}
+/** Shows a newer version, as soon as the person isn't in the middle of something. */
+function offerUpdate() {
+  clearTimeout(soon)
+  if (!update || $('news').open || (putOff.version === update.version && Date.now() < putOff.until)) return
+  if (!config || document.querySelector('dialog[open]') || jobs.length || catching || drag) soon = setTimeout(offerUpdate, 1000)
+  else showNews()
+}
+/** The pop-out with what is new. */
+function showNews() {
+  const box = $('news'), later = h('button', { id: 'later-update', disabled: !!fetching, onclick: () => box.close() }, 'Later')
+  box.replaceChildren(h('h2', { id: 'news-title' }, `Synesthesia ${update.version} is here`),
+    h('p', { className: 'soft' }, `You have ${version}. To update, Synesthesia closes for a moment and opens again. Your sounds and settings stay.`),
+    update.notes ? h('section', { className: 'notes', tabIndex: 0, 'aria-label': 'What’s new' }, notes(update.notes)) : '',
+    h('div', {}, later, updateButton('Update now')))
+  box.oncancel = (e) => { if (fetching) e.preventDefault() }
+  // Quiet until Synesthesia is started again. If it keeps running next to the clock, for a day.
+  box.onclose = () => { putOff = { version: update?.version, until: Date.now() + 864e5 } }
+  box.showModal(); box.focus() // no button is chosen beforehand, because somebody may be typing
+}
+const updateButton = (text) => { const b = h('button', { className: 'main getupdate', disabled: !!fetching, onclick: getUpdate }, fetching || text); b.dataset.text = text; return b }
+/** The little Markdown that patch notes use, as elements. Anything else stays text. */
+function notes(text) {
+  const inline = (line) => line.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').split(/(\*\*.+?\*\*|`.+?`)/).filter(Boolean)
+    .map((t) => (/^\*\*.+\*\*$/.test(t) ? h('b', {}, t.slice(2, -2)) : /^`.+`$/.test(t) ? h('code', {}, t.slice(1, -1)) : t))
+  const out = []
+  for (const line of text.split('\n').map((l) => l.trim())) {
+    const item = line.match(/^[-*] +(.*)/), title = line.match(/^#+ +(.*)/), last = out.at(-1)
+    if (item) { const li = h('li', {}, inline(item[1])); last?.tagName === 'UL' ? last.append(li) : out.push(h('ul', {}, li)) }
+    else if (line) out.push(h(title ? 'h3' : 'p', {}, inline(title ? title[1] : line)))
+  }
+  return out
 }
 async function checkUpdate(button) {
   button.disabled = true; button.textContent = 'Checking'
   await attempt(async () => {
-    update = await call('check_update'); putOff = ''
+    update = await call('check_update'); putOff = {}
     showUpdate()
-    note(update ? `Synesthesia ${update.version} is available.` : 'You have the newest version.')
+    if (!update) note('You have the newest version.')
   })
   button.disabled = false; button.textContent = 'Check for updates'
 }
@@ -900,9 +1427,6 @@ async function getUpdate() {
   sayUpdate('Restarting')
   setTimeout(() => sayUpdate(''), 20000) // it should be gone by then
 }
-$('update').onclick = getUpdate
-$('notnow').onclick = () => { putOff = update.version; showUpdate() }
-$('whatsnew').onclick = () => attempt(() => call('whats_new'))
 
 // ---- installing ----
 /** Nothing is installed before one of the two versions is chosen. */
@@ -948,7 +1472,7 @@ document.addEventListener('contextmenu', (e) => { if (!e.target.matches('input[t
 
 attempt(async () => {
   await loadState()
-  $('thumbnail').checked = config.thumbnail; $('normalize').checked = config.normalize; $('format').replaceChildren(...formatOptions(config.format))
+  showChecks(); $('go').replaceChildren(icon('update'), 'Download')
   if (update) showUpdate()
   $('banner').hidden = setup.here || setup.start_menu
   showEdition(); view('sounds'); showDeck(); showGrid(); $('link').focus()

@@ -18,12 +18,6 @@
     </header>
 
     <main id="sounds">
-      <div class="banner" id="news" hidden>
-        <span class="grow" id="newstext"></span>
-        <button type="button" class="plain" id="whatsnew">What’s new</button>
-        <button type="button" class="plain" id="notnow">Later</button>
-        <button type="button" class="main getupdate" id="update">Update</button>
-      </div>
       <div class="banner" id="banner" hidden>
         <span class="grow">Install Synesthesia to open it from the Start menu and the desktop.</span>
         <button type="button" class="plain" id="later">Not now</button>
@@ -31,14 +25,13 @@
       </div>
       <section class="now">
         <form id="add">
-          <h2>Paste a YouTube link to put its sound on a key</h2>
+          <h2>Paste a YouTube link to download its sound</h2>
           <p class="soft" id="where"></p>
           <div class="field">
             <input type="text" id="link" aria-label="YouTube link" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" spellcheck="false" />
           </div>
           <div class="actions">
-            <button class="main" id="go">Add sound</button>
-            <button type="button" id="trim" data-icon="cut">Trim first</button>
+            <button class="main" id="go">Download</button>
             <select id="format" aria-label="File format" title="The file format that new sounds are saved in"></select>
           </div>
           <div class="checks">
@@ -61,8 +54,13 @@
         <h2>Your sounds</h2>
         <span class="grow soft" id="count"></span>
         <span class="search" id="searchbox"><input type="text" id="search" aria-label="Search sounds by name" placeholder="Search" spellcheck="false" /></span>
+        <button type="button" id="filter" popovertarget="filters"></button>
+        <div id="filters" popover></div>
+        <button class="plain" id="select" data-icon="select" title="Select sounds to save them as one pack for a friend">Select</button>
+        <button class="plain" id="import" data-icon="import" title="Adds sound files or a sound pack from this PC. You can also drop them on the window.">Import</button>
         <button class="plain" id="folder" data-icon="folder">Open folder</button>
       </div>
+      <div id="choosing" hidden></div>
       <div class="grid" id="grid"></div>
       <p class="soft empty" id="empty"></p>
     </main>
@@ -71,6 +69,8 @@
 
     <dialog id="editor" aria-labelledby="editor-title"></dialog>
     <dialog id="ask" class="ask"></dialog>
+    <dialog id="news" class="ask" aria-labelledby="news-title" tabindex="-1"></dialog>
+    <div id="drop" hidden></div>
     <div id="booms" popover="manual" aria-hidden="true"></div>
     <div id="note" class="note" role="status" popover="manual" hidden></div>
     <script src="/app.js"></script>

@@ -1,4 +1,4 @@
-//! Turns a downloaded M4A into a trimmed sound file, which every device can play.
+//! Turns a downloaded or imported sound into a trimmed sound file, which every device can play.
 //! Everything is streamed, so a long video doesn't fill the memory.
 
 use crate::{
@@ -40,11 +40,11 @@ pub struct Sound {
 /// Decodes `file` and hands every block to `sink` as interleaved samples with
 /// their rate and channel count. `sink` returns false when it has enough.
 fn decode(file: &Path, mut sink: impl FnMut(&[f32], u32, usize) -> Result<bool, String>) -> Result<(), String> {
-    const BAD: &str = "The downloaded sound can't be read.";
-    let source = File::open(file).map_err(|_| "The original sound is missing. Add the link again.")?;
+    const BAD: &str = "This sound can't be read. Its file may be damaged, or of a kind Synesthesia doesn't know.";
+    let source = File::open(file).map_err(|_| "The original sound is missing. Add it again.")?;
     let stream = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension(Format::of(file).extension());
+    hint.with_extension(&file.extension().unwrap_or_default().to_string_lossy());
     let mut format = symphonia::default::get_probe()
         .format(&hint, stream, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
         .map_err(|_| BAD)?
@@ -58,6 +58,7 @@ fn decode(file: &Path, mut sink: impl FnMut(&[f32], u32, usize) -> Result<bool, 
     let id = track.id;
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|_| BAD)?;
     let mut samples: Option<SampleBuffer<f32>> = None;
+    let mut mixed = Vec::new();
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
@@ -80,7 +81,17 @@ fn decode(file: &Path, mut sink: impl FnMut(&[f32], u32, usize) -> Result<bool, 
         }
         let s = samples.as_mut().unwrap();
         s.copy_interleaved_ref(block);
-        if !sink(s.samples(), spec.rate, spec.channels.count())? {
+        let (mut block, mut channels) = (s.samples(), spec.channels.count());
+        if channels > 2 {
+            // Surround sound: what the other speakers would play goes to both sides.
+            mixed.clear();
+            mixed.extend(block.chunks_exact(channels).flat_map(|f| {
+                let rest = f[2..].iter().sum::<f32>() / (channels - 2) as f32;
+                [(f[0] + rest) * 0.7, (f[1] + rest) * 0.7]
+            }));
+            (block, channels) = (&mixed, 2);
+        }
+        if !sink(block, spec.rate, channels)? {
             return Ok(());
         }
     }
@@ -104,7 +115,7 @@ fn loudest(file: &Path, per_second: u32) -> Result<(Vec<f32>, f64), String> {
         Ok(true)
     })?;
     if frames == 0 {
-        return Err("This video has no sound.".into());
+        return Err("There is no sound in this.".into());
     }
     Ok((fine, frames as f64 / rate as f64))
 }
@@ -223,19 +234,51 @@ pub fn even_out(from: &Path, start: f64, end: f64) -> Result<f64, String> {
 }
 
 /// What is done to a sound besides trimming it.
-#[derive(Deserialize, Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
 pub struct Finish {
     pub normalize: bool,
     pub fry: bool,
     pub nuke: bool,
     pub low: bool,
     pub pops: bool,
+    /// How low the quality is if it is `low`, from 0 to 100.
+    pub amount: u8,
+    /// How deep fried it is if it is `fry`, from 0 to 100.
+    pub fry_amount: u8,
+    /// How many times as fast, and how many semitones higher.
+    pub speed: f64,
+    pub pitch: f64,
+    /// In seconds.
+    pub fade_in: f64,
+    pub fade_out: f64,
+    /// How much louder, in dB, after everything else.
+    pub boost: f64,
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Self { normalize: false, fry: false, nuke: false, low: false, pops: false, amount: 50, fry_amount: 50, speed: 1.0, pitch: 0.0, fade_in: 0.0, fade_out: 0.0, boost: 0.0 }
+    }
 }
 
 impl Finish {
     /// Whether samples change by more than how loud they are.
     fn effects(self) -> bool {
-        self.fry || self.nuke || self.low || self.pops
+        self.fry || self.nuke || self.low || self.pops || (self.speed, self.pitch, self.fade_in, self.fade_out, self.boost) != (1.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    /// With every number inside its limits.
+    pub fn sane(self) -> Self {
+        Self {
+            amount: self.amount.min(100),
+            fry_amount: self.fry_amount.min(100),
+            speed: self.speed.clamp(0.5, 2.0),
+            pitch: self.pitch.clamp(-12.0, 12.0),
+            fade_in: self.fade_in.clamp(0.0, 10.0),
+            fade_out: self.fade_out.clamp(0.0, 10.0),
+            boost: self.boost.clamp(0.0, 24.0),
+            ..self
+        }
     }
 }
 
@@ -262,6 +305,7 @@ pub fn make(from: &Path, to: &Path, start: f64, end: f64, finish: Finish) -> Res
 
 /// The same as a WAV in memory, for listening before it is saved, and how many pops were taken out.
 pub fn with_effects(from: &Path, start: f64, end: f64, finish: Finish) -> Result<(Vec<u8>, usize), String> {
+    let finish = finish.sane();
     if end - start > LONGEST {
         return Err("Remove pops and the effects work on up to 10 minutes. Choose a shorter part.".into());
     }
@@ -272,7 +316,7 @@ pub fn with_effects(from: &Path, start: f64, end: f64, finish: Finish) -> Result
         Ok(())
     })?;
     if x.is_empty() {
-        return Err("That part of the video has no sound.".into());
+        return Err("There is no sound in this part.".into());
     }
     let level = |x: &[f32]| {
         let mut meter = Meter::new(rate, channels);
@@ -280,17 +324,27 @@ pub fn with_effects(from: &Path, start: f64, end: f64, finish: Finish) -> Result
         meter.gain()
     };
     let pops = if finish.pops { effects::remove_pops(&mut x, channels, rate) } else { 0 };
+    if (finish.speed, finish.pitch) != (1.0, 0.0) {
+        x = effects::speed_and_pitch(x, channels, rate, finish.speed, finish.pitch);
+    }
     if finish.low {
-        effects::low_quality(&mut x, channels, rate);
+        effects::low_quality(&mut x, channels, rate, finish.amount);
     }
     if finish.nuke {
         let gain = level(&x);
         effects::nuke(&mut x, channels, rate, gain);
     } else if finish.fry {
         let gain = level(&x);
-        effects::deep_fry(&mut x, channels, rate, gain);
+        effects::deep_fry(&mut x, channels, rate, gain, finish.fry_amount);
     }
-    let gain = if finish.normalize { level(&x) as f32 } else { 1.0 };
+    let mut gain = if finish.normalize { level(&x) as f32 } else { 1.0 };
+    if finish.boost > 0.0 {
+        effects::boost(&mut x, channels, rate, gain * 10f32.powf(finish.boost as f32 / 20.0));
+        gain = 1.0;
+    }
+    if finish.fade_in + finish.fade_out > 0.0 {
+        effects::fade(&mut x, channels, rate, (finish.fade_in, finish.fade_out));
+    }
     let (frames, fade) = (x.len() / channels, (FADE * rate as f64) as usize);
     let mut data = header(rate, channels as u16, x.len() as u32 * 2);
     for (i, frame) in x.chunks_exact(channels).enumerate() {
@@ -575,7 +629,7 @@ fn write_cut(from: &Path, to: &Path, format: Format, start: f64, end: f64, gain:
         written += 1;
         out.as_mut().map_or(Ok(()), |out| out.add(&samples))
     })?;
-    out.ok_or("That part of the video has no sound.")?.finish()?;
+    out.ok_or("There is no sound in this part.")?.finish()?;
     Ok(written as f64 / rate as f64)
 }
 /// One of our own sounds, read back into memory.
@@ -621,6 +675,8 @@ pub fn mime(data: &[u8]) -> &'static str {
         [b'R', b'I', b'F', b'F', ..] => "audio/wav",
         [b'f', b'L', b'a', b'C', ..] => "audio/flac",
         [_, _, _, _, b'f', b't', b'y', b'p', ..] => "audio/mp4",
+        [b'O', b'g', b'g', b'S', ..] => "audio/ogg",
+        [0xFF, x, ..] if x & 0xF6 == 0xF0 => "audio/aac",
         _ => "audio/mpeg",
     }
 }
@@ -689,6 +745,31 @@ fn header(rate: u32, channels: u16, bytes: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surround_sound() {
+        // Six channels, with a sound only in the middle, where voices are.
+        let (rate, frames) = (48_000, 24_000);
+        let mut data = header(rate, 6, frames * 12).to_vec();
+        for i in 0..frames {
+            let x = ((i as f32 * 0.06).sin() * 20_000.0) as i16;
+            [0, 0, x, 0, 0, 0].iter().for_each(|v| data.extend(v.to_le_bytes()));
+        }
+        let folder = std::env::temp_dir().join(format!("synesthesia-surround-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (from, to) = (folder.join("a.wav"), folder.join("b.wav"));
+        std::fs::write(&from, data).unwrap();
+        let measured = measure(&from).map(|m| m.seconds);
+        let gain = make(&from, &to, 0.0, 0.5, Finish::default());
+        let made = std::fs::read(&to);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!((measured.unwrap() - 0.5).abs() < 0.001);
+        gain.unwrap();
+        let made = made.unwrap();
+        assert_eq!(made[22], 2, "two sides");
+        let loudest = |side: usize| made[44..].chunks_exact(4).map(|f| i16::from_le_bytes([f[side], f[side + 1]]).unsigned_abs()).max().unwrap();
+        assert!(loudest(0) > 2000 && loudest(0) == loudest(2), "{} {}", loudest(0), loudest(2));
+    }
 
     #[test]
     fn wav_header() {
